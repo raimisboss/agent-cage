@@ -22,17 +22,18 @@ const (
 
 // Config specifies process isolation and environment boundaries for a wrapped server.
 type Config struct {
-	Mode            Mode
-	AllowDirs       []string
-	AllowWriteDirs  []string
-	DenyReadDirs    []string
-	NoNet           bool
-	AllowEnvFiles   bool
-	PassEnv         []string
-	InjectedSecrets map[string]string
-	WorkDir         string
-	HomeDir         string
-	TempDir         string // optional per-run isolated temp directory
+	Mode               Mode
+	AllowDirs          []string
+	AllowWriteDirs     []string
+	DenyReadDirs       []string
+	NoNet              bool
+	AllowEnvFiles      bool
+	PassEnv            []string
+	InjectedSecrets    map[string]string
+	WorkDir            string
+	HomeDir            string
+	TempDir            string // optional per-run isolated temp directory
+	AllowLocalTCPPorts []int  // optional localhost TCP ports allowed even when NoNet is true (e.g. credproxy)
 }
 
 // DefaultSensitiveHomePaths are credential and coding-agent config locations under $HOME
@@ -265,7 +266,18 @@ func BuildSeatbeltProfile(cfg Config) string {
 		b.WriteString("  (global-name \"com.apple.dnssd.service\")\n")
 		b.WriteString("  (global-name \"com.apple.SystemConfiguration.DNSConfiguration\")\n")
 		b.WriteString(")\n")
-		b.WriteString("(deny network-inbound)\n\n")
+		b.WriteString("(deny network-inbound)\n")
+		if len(cfg.AllowLocalTCPPorts) > 0 {
+			b.WriteString("; Allow connecting ONLY to agent-cage's local credential proxy port(s)\n")
+			b.WriteString("(allow network-outbound\n")
+			for _, port := range cfg.AllowLocalTCPPorts {
+				if port > 0 && port <= 65535 {
+					fmt.Fprintf(&b, "  (remote tcp \"localhost:%d\")\n", port)
+				}
+			}
+			b.WriteString(")\n")
+		}
+		b.WriteString("\n")
 	}
 
 	// Block sensitive credential directories and files (placed last so denies always win).
@@ -458,6 +470,9 @@ func PrepareCommand(cfg Config, command string, args []string) (*exec.Cmd, Mode,
 		cmd = exec.Command("/usr/bin/sandbox-exec", sbArgs...)
 
 	case ModeBwrap:
+		if cfg.NoNet && len(cfg.AllowLocalTCPPorts) > 0 {
+			return nil, "", nil, fmt.Errorf("--no-net cannot be combined with --proxy-secret on Linux bubblewrap because --unshare-net isolates loopback; omit --no-net on Linux to use domain-bound proxy allowlisting")
+		}
 		bwrapArgs := BuildBwrapArgs(cfg, command, args)
 		cmd = exec.Command("bwrap", bwrapArgs...)
 

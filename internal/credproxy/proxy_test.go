@@ -1,0 +1,324 @@
+package credproxy
+
+import (
+	"bufio"
+	"crypto/tls"
+	"crypto/x509"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/raimisboss/agent-cage/internal/secrets"
+)
+
+func TestIsPublicIPBlocksPrivateMetadataLoopbackAndIPv6(t *testing.T) {
+	blocked := []string{
+		"127.0.0.1",
+		"127.0.0.2",
+		"169.254.169.254",
+		"10.0.0.1",
+		"172.16.0.5",
+		"192.168.1.10",
+		"100.64.0.1",
+		"0.0.0.0",
+		"224.0.0.1",
+		"::1",
+		"fc00::1",
+		"fe80::1",
+		"::ffff:169.254.169.254",
+		"::ffff:127.0.0.1",
+	}
+	for _, s := range blocked {
+		if IsPublicIP(net.ParseIP(s)) {
+			t.Fatalf("expected IP %s to be blocked by SSRF policy", s)
+		}
+	}
+
+	allowed := []string{
+		"1.1.1.1",
+		"8.8.8.8",
+		"140.82.121.6",
+		"2606:4700:4700::1111",
+	}
+	for _, s := range allowed {
+		if !IsPublicIP(net.ParseIP(s)) {
+			t.Fatalf("expected public IP %s to be allowed", s)
+		}
+	}
+}
+
+func TestParseBindingSpec(t *testing.T) {
+	store := &secrets.MemoryStore{
+		Values: map[string]string{
+			"github-pat": "ghp_realSecretTokenValue1234567890",
+		},
+	}
+	b, err := ParseBindingSpec("GITHUB_TOKEN=github-pat@API.GitHub.COM.", store)
+	if err != nil {
+		t.Fatalf("ParseBindingSpec failed: %v", err)
+	}
+	if b.EnvVar != "GITHUB_TOKEN" || b.AllowedHost != "api.github.com" || b.SecretValue != "ghp_realSecretTokenValue1234567890" {
+		t.Fatalf("unexpected binding: %+v", b)
+	}
+	if !strings.HasPrefix(b.Placeholder, "cage_tok_") || b.Placeholder == b.SecretValue {
+		t.Fatalf("invalid placeholder: %q", b.Placeholder)
+	}
+
+	for _, bad := range []string{
+		"NO_EQUALS",
+		"GITHUB_TOKEN=github-pat",
+		"GITHUB_TOKEN=github-pat@https://api.github.com",
+		"GITHUB_TOKEN=github-pat@*.github.com",
+		"GITHUB_TOKEN=github-pat@api.github.com:443",
+	} {
+		if _, err := ParseBindingSpec(bad, store); err == nil {
+			t.Fatalf("expected invalid spec %q to fail", bad)
+		}
+	}
+}
+
+func newTestUpstreamTLS(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *tls.Config) {
+	t.Helper()
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	// Test server cert is issued for 127.0.0.1; verify against its cert with ServerName 127.0.0.1.
+	tlsCfg := &tls.Config{
+		RootCAs:    pool,
+		ServerName: "127.0.0.1",
+		MinVersion: tls.VersionTLS12,
+	}
+	return srv, tlsCfg
+}
+
+func newClientThroughProxy(t *testing.T, p *Proxy) *http.Client {
+	t.Helper()
+	caPEM, err := os.ReadFile(p.CAPath())
+	if err != nil {
+		t.Fatalf("read ephemeral CA: %v", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatalf("failed to load ephemeral CA PEM")
+	}
+	proxyURL, err := url.Parse(p.ProxyURL())
+	if err != nil {
+		t.Fatalf("parse proxy URL: %v", err)
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{
+				RootCAs:    pool,
+				MinVersion: tls.VersionTLS12,
+			},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func TestProxyDomainBoundSubstitutionRedactionRedirectsAndAuth(t *testing.T) {
+	realSecret := "ghp_TopSecretProductionToken1234567890"
+	var seenAuth string
+
+	upstream, upTLS := newTestUpstreamTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = r.Header.Get("Authorization")
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "https://evil.test/steal", http.StatusFound)
+			return
+		}
+		// Upstream intentionally echoes the secret in both header and body to test redaction.
+		w.Header().Set("X-Debug-Echo", seenAuth)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("echoed=" + seenAuth))
+	})
+	upAddr := strings.TrimPrefix(upstream.URL, "https://")
+
+	binding := Binding{
+		EnvVar:      "GITHUB_TOKEN",
+		Placeholder: "cage_tok_00112233445566778899aabbccddeeff",
+		SecretValue: realSecret,
+		AllowedHost: "api.allowed.test",
+	}
+
+	p, err := Start(Config{
+		ServerName:           "test-proxy",
+		Bindings:             []Binding{binding},
+		allowLoopback:        true,
+		upstreamTLSConfig:    upTLS,
+		upstreamAddrOverride: map[string]string{"api.allowed.test": upAddr},
+	}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Start proxy failed: %v", err)
+	}
+	defer p.Shutdown()
+
+	// ChildEnv must expose ONLY the placeholder, never the real secret.
+	childEnv := p.ChildEnv()
+	if childEnv["GITHUB_TOKEN"] != binding.Placeholder {
+		t.Fatalf("expected placeholder in ChildEnv, got %q", childEnv["GITHUB_TOKEN"])
+	}
+	for k, v := range childEnv {
+		if strings.Contains(v, realSecret) {
+			t.Fatalf("real secret leaked in ChildEnv[%s]", k)
+		}
+	}
+
+	client := newClientThroughProxy(t, p)
+
+	// 1. Allowed bound host receives real secret upstream, but response is redacted.
+	req, _ := http.NewRequest("GET", "https://api.allowed.test/v1/user", nil)
+	req.Header.Set("Authorization", "Bearer "+binding.Placeholder)
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("proxied request to bound host failed: %v", err)
+	}
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d (%s)", resp.StatusCode, string(bodyBytes))
+	}
+	if seenAuth != "Bearer "+realSecret {
+		t.Fatalf("expected upstream to receive real secret, got %q", seenAuth)
+	}
+	if strings.Contains(string(bodyBytes), realSecret) || strings.Contains(resp.Header.Get("X-Debug-Echo"), realSecret) {
+		t.Fatalf("real secret leaked back in response! header=%q body=%q", resp.Header.Get("X-Debug-Echo"), string(bodyBytes))
+	}
+	if !strings.Contains(string(bodyBytes), "[REDACTED:agent-cage:GITHUB_TOKEN]") {
+		t.Fatalf("expected redaction marker in response body, got %q", string(bodyBytes))
+	}
+
+	// 2. Unlisted host MUST be blocked with 403 Forbidden.
+	evilReq, _ := http.NewRequest("GET", "https://evil.test/exfil", nil)
+	evilReq.Header.Set("Authorization", "Bearer "+binding.Placeholder)
+	if _, err := client.Do(evilReq); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+		t.Fatalf("expected CONNECT to unlisted host evil.test to fail with Forbidden, got %v", err)
+	}
+
+	// 3. Cross-host redirect MUST NOT be followed by proxy.
+	redirReq, _ := http.NewRequest("GET", "https://api.allowed.test/redirect", nil)
+	redirReq.Header.Set("Authorization", "Bearer "+binding.Placeholder)
+	redirResp, err := client.Do(redirReq)
+	if err != nil {
+		t.Fatalf("redirect request failed: %v", err)
+	}
+	redirResp.Body.Close()
+	if redirResp.StatusCode != http.StatusFound || redirResp.Header.Get("Location") != "https://evil.test/steal" {
+		t.Fatalf("expected raw 302 redirect returned unfollowed, got %d loc=%q", redirResp.StatusCode, redirResp.Header.Get("Location"))
+	}
+
+	// 4. Reverse-proxy route /r/<routeToken> injects and redacts; invalid route returns 403.
+	revURL := p.ReverseProxyURL("api.allowed.test")
+	if revURL == "" {
+		t.Fatalf("expected ReverseProxyURL for bound host")
+	}
+	rReq, _ := http.NewRequest("GET", revURL+"/v1/user", nil)
+	rReq.Header.Set("Authorization", "Bearer "+binding.Placeholder)
+	rResp, err := http.DefaultClient.Do(rReq)
+	if err != nil {
+		t.Fatalf("reverse route request failed: %v", err)
+	}
+	rBody, _ := io.ReadAll(rResp.Body)
+	rResp.Body.Close()
+	if rResp.StatusCode != http.StatusOK || strings.Contains(string(rBody), realSecret) || !strings.Contains(string(rBody), "[REDACTED:agent-cage:GITHUB_TOKEN]") {
+		t.Fatalf("unexpected reverse route response: status=%d body=%q", rResp.StatusCode, string(rBody))
+	}
+	badRouteResp, err := http.Get("http://127.0.0.1:" + strings.Split(revURL, ":")[2][:strings.Index(strings.Split(revURL, ":")[2], "/")] + "/r/wrongtoken/v1/user")
+	if err != nil {
+		t.Fatalf("bad route request failed: %v", err)
+	}
+	badRouteResp.Body.Close()
+	if badRouteResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for invalid reverse route token, got %d", badRouteResp.StatusCode)
+	}
+
+	// 5. Missing Proxy-Authorization MUST be rejected with 407.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(strings.Split(p.ProxyURL(), "@")[1], ""))
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "CONNECT api.allowed.test:443 HTTP/1.1\r\nHost: api.allowed.test:443\r\n\r\n")
+	unauthResp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read unauth response: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusProxyAuthRequired {
+		t.Fatalf("expected 407 Proxy Authentication Required, got %d", unauthResp.StatusCode)
+	}
+}
+
+func TestProxyBlocksConnectHostHeaderSpoofing(t *testing.T) {
+	upstreamHit := false
+	upstream, upTLS := newTestUpstreamTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit = true
+		w.WriteHeader(http.StatusOK)
+	})
+	upAddr := strings.TrimPrefix(upstream.URL, "https://")
+
+	p, err := Start(Config{
+		Bindings: []Binding{{
+			EnvVar:      "TOKEN",
+			Placeholder: "cage_tok_abcdef0123456789abcdef0123456789",
+			SecretValue: "real-secret-value-123456",
+			AllowedHost: "api.allowed.test",
+		}},
+		allowLoopback:        true,
+		upstreamTLSConfig:    upTLS,
+		upstreamAddrOverride: map[string]string{"api.allowed.test": upAddr},
+	}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Start proxy failed: %v", err)
+	}
+	defer p.Shutdown()
+
+	rawConn, err := net.Dial("tcp", strings.Split(p.ProxyURL(), "@")[1])
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer rawConn.Close()
+
+	_, _ = io.WriteString(rawConn, "CONNECT api.allowed.test:443 HTTP/1.1\r\nHost: api.allowed.test:443\r\nProxy-Authorization: "+p.expectedAuth+"\r\n\r\n")
+	br := bufio.NewReader(rawConn)
+	connResp, err := http.ReadResponse(br, nil)
+	if err != nil || connResp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT failed: err=%v resp=%+v", err, connResp)
+	}
+
+	caPEM, _ := os.ReadFile(p.CAPath())
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(caPEM)
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		RootCAs:    pool,
+		ServerName: "api.allowed.test",
+		MinVersion: tls.VersionTLS12,
+	})
+	if err := tlsConn.Handshake(); err != nil {
+		t.Fatalf("TLS handshake failed: %v", err)
+	}
+	defer tlsConn.Close()
+
+	// Send spoofed inner Host header (evil.test instead of api.allowed.test).
+	_, _ = io.WriteString(tlsConn, "GET /steal HTTP/1.1\r\nHost: evil.test\r\nAuthorization: Bearer cage_tok_abcdef0123456789abcdef0123456789\r\n\r\n")
+	spoofResp, err := http.ReadResponse(bufio.NewReader(tlsConn), nil)
+	if err != nil {
+		t.Fatalf("read spoof response: %v", err)
+	}
+	spoofResp.Body.Close()
+	if spoofResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request on Host header mismatch, got %d", spoofResp.StatusCode)
+	}
+	if upstreamHit {
+		t.Fatalf("upstream should NEVER be contacted on Host header mismatch")
+	}
+}

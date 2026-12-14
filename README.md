@@ -4,9 +4,9 @@ Local-first, zero-surveillance security boundary for AI coding agents and Model 
 
 Instead of watching developers and uploading prompts to a cloud dashboard, `agent-cage` removes the blast radius locally:
 
-- **Native OS sandboxing:** Runs local STDIO MCP servers inside macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), blocking reads to `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*` and other credential paths while scrubbing host environment variables.
-- **Keychain secret injection and secret-blind output:** Injects API tokens at runtime from macOS Keychain or Linux `secret-tool` so plaintext keys never sit in `.cursor/mcp.json` or `~/.claude.json` – and automatically redacts injected secrets and high-risk token patterns from MCP responses before the coding agent sees them.
-- **Cryptographic MCP tool-schema pinning (rug-pull blocker):** Hashes every tool's name, description and `inputSchema` on `tools/list`. Silent description mutations or covert prompt-injection payloads are blocked with a readable diff.
+- **Secret-blind workspace wrapper (`agent-cage run`):** Wrap full AI coding CLIs (`claude`, `codex`, `gemini`, scripts) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`) with read/write access limited to `--workspace` while blocking `$HOME`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, `.dev.vars` and host environment secrets.
+- **Domain-bound outbound credential proxy (`--proxy-secret`):** Instead of putting real tokens inside the child process, `agent-cage` gives the child an opaque placeholder (`cage_tok_...`) and runs an authenticated local loopback proxy with an ephemeral in-memory per-run CA that swaps the real secret ONLY inside HTTPS headers bound to the allowlisted host — with SSRF private-IP blocking, no cross-host redirects, and response scrubbing. On macOS, combining `--no-net` + `--proxy-secret` locks all kernel egress strictly to the local proxy port.
+- **Cryptographic MCP tool-schema pinning (rug-pull blocker):** Hashes every tool's full canonical JSON definition on `tools/list`. Silent mutations, duplicate tool shadowing, or covert prompt-injection payloads are blocked with a readable diff.
 - **Tool-call policy:** Enforce `--allow-tool` and `--deny-tool` glob patterns on `tools/call` before requests reach the MCP server.
 - **5-second local config auditor:** Run `agent-cage audit` to scan Claude Code, Cursor, Codex, VS Code and Antigravity configs plus repository ignore files for plaintext keys, unwrapped MCP servers and exposed `.env` files.
 - **Zero telemetry, zero external dependencies:** Pure Go standard library, single static binary, 100% local execution.
@@ -51,17 +51,18 @@ Example MCP config entry:
 
 | Command | Purpose |
 | --- | --- |
-| `agent-cage wrap [flags] -- <cmd> [args...]` | Run an MCP STDIO server inside the OS sandbox, secret broker and JSON-RPC firewall |
-| `agent-cage audit [--dir <path>] [--json]` | Scan local AI agent configs and repo ignore files for plaintext secrets and unwrapped servers |
-| `agent-cage secret set\|list\|delete <key>` | Manage secrets in macOS Keychain / Linux libsecret |
+| `agent-cage run [flags] -- <cmd> [args...]` | Run a full coding agent CLI or script inside the secret-blind workspace sandbox and optional domain-bound credential proxy |
+| `agent-cage wrap [flags] -- <cmd> [args...]` | Run an MCP STDIO server inside the OS sandbox, secret broker/proxy and JSON-RPC firewall |
+| `agent-cage audit [--dir <path>] [--json]` | Scan local AI agent configs (Claude, Codex TOML, Cursor, VS Code, Antigravity, Gemini) and repo ignore files |
+| `agent-cage secret set\|list\|delete <key>` | Manage secrets in macOS Keychain / Linux libsecret (no-echo TTY prompt) |
 | `agent-cage pin list\|show\|reset <server>` | Inspect or reset pinned MCP tool-schema hashes |
 | `agent-cage version` | Print version and platform sandbox capability |
 
-## Sandbox guarantees and honest limits (v0.1)
+## Sandbox guarantees and honest limits (v0.2)
 
-- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with explicit deny rules for sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker`, `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `.env` files), write restrictions to declared directories plus temp space, and `--no-net` outbound network blocking when requested. Note: macOS Seatbelt does not enforce domain-name allowlisting on outbound TLS connections; v0.1 supports full network allow or `--no-net` deny, while domain-bound outbound injection arrives in v0.2.
-- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated home directory, read-only system mounts, explicit `--allow-dir` / `--allow-write` bind mounts and `--unshare-net` when `--no-net` is set.
-- **Environment hygiene:** Host environment variables are stripped by default; only minimal system variables plus explicit `--pass-env` and `--secret` values reach the child process.
+- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths and `.env*` / `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
+- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths and `.env*` / `.dev.vars` files, and `--unshare-net` when `--no-net` is set. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed).
+- **Architecture & threat model:** See [docs/V02_ARCHITECTURE.md](docs/V02_ARCHITECTURE.md).
 
 ## Development
 

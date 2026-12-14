@@ -19,13 +19,14 @@ import (
 
 	"github.com/raimisboss/agent-cage/internal/auditcfg"
 	"github.com/raimisboss/agent-cage/internal/auditlog"
+	"github.com/raimisboss/agent-cage/internal/credproxy"
 	"github.com/raimisboss/agent-cage/internal/mcp"
 	"github.com/raimisboss/agent-cage/internal/pin"
 	"github.com/raimisboss/agent-cage/internal/sandbox"
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 type stringList []string
 
@@ -46,6 +47,8 @@ func run(args []string) int {
 	}
 
 	switch args[0] {
+	case "run":
+		return runAgent(args[1:])
 	case "wrap":
 		return runWrap(args[1:])
 	case "audit":
@@ -73,6 +76,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprint(w, `agent-cage – local-first, zero-surveillance security boundary for AI coding agents and MCP servers
 
 Usage:
+  agent-cage run [flags] -- <agent-command> [args...]
   agent-cage wrap [flags] -- <mcp-command> [args...]
   agent-cage audit [--dir <path>] [--repo-only] [--json] [--fail-on-high]
   agent-cage secret <set|list|delete> [name]
@@ -82,8 +86,275 @@ Usage:
 Examples:
   agent-cage audit
   agent-cage secret set github-pat
-  agent-cage wrap --name github --allow-dir . --secret GITHUB_TOKEN=github-pat --deny-tool "delete_*" -- npx -y @modelcontextprotocol/server-github
+  agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com -- claude
+  agent-cage wrap --name github --allow-dir . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com --deny-tool "delete_*" -- npx -y @modelcontextprotocol/server-github
 `)
+}
+
+// setupCredProxy resolves --proxy-secret and --allow-host flags, starts the local
+// domain-bound credential proxy if needed, and returns child env vars, real secrets
+// (for defense-in-depth output redaction), extra allow-dir (certDir), allowed local port,
+// and a cleanup callback.
+func setupCredProxy(
+	serverName string,
+	proxySecretSpecs []string,
+	allowHosts []string,
+	store secrets.Store,
+	logger *auditlog.Logger,
+) (
+	childEnv map[string]string,
+	realSecrets map[string]string,
+	certDir string,
+	proxyPort int,
+	cleanup func(),
+	err error,
+) {
+	cleanup = func() {}
+	if len(proxySecretSpecs) == 0 && len(allowHosts) == 0 {
+		return nil, nil, "", 0, cleanup, nil
+	}
+
+	bindings := make([]credproxy.Binding, 0, len(proxySecretSpecs))
+	realSecrets = make(map[string]string, len(proxySecretSpecs))
+	for _, spec := range proxySecretSpecs {
+		b, bErr := credproxy.ParseBindingSpec(spec, store)
+		if bErr != nil {
+			return nil, nil, "", 0, cleanup, bErr
+		}
+		bindings = append(bindings, b)
+		realSecrets[b.EnvVar] = b.SecretValue
+	}
+	for _, h := range allowHosts {
+		if _, hErr := credproxy.ValidateHost(h); hErr != nil {
+			return nil, nil, "", 0, cleanup, fmt.Errorf("invalid --allow-host %q: %w", h, hErr)
+		}
+	}
+
+	certDir, err = os.MkdirTemp("", "agent-cage-ca-*")
+	if err != nil {
+		return nil, nil, "", 0, cleanup, fmt.Errorf("create ephemeral CA dir: %w", err)
+	}
+	cp, err := credproxy.Start(credproxy.Config{
+		ServerName: serverName,
+		Bindings:   bindings,
+		AllowHosts: allowHosts,
+		Audit:      logger,
+		LogWriter:  os.Stderr,
+	}, certDir)
+	if err != nil {
+		_ = os.RemoveAll(certDir)
+		return nil, nil, "", 0, cleanup, fmt.Errorf("start credential proxy: %w", err)
+	}
+
+	cleanup = func() {
+		cp.Shutdown()
+		_ = os.RemoveAll(certDir)
+	}
+	return cp.ChildEnv(), realSecrets, certDir, cp.Port(), cleanup, nil
+}
+
+func runAgent(args []string) int {
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+
+	var (
+		name          = fs.String("name", "", "logical name used in audit logs")
+		workspace     = fs.String("workspace", ".", "workspace directory mounted read/write (empty to disable default workspace mount)")
+		sandboxMode   = fs.String("sandbox", string(sandbox.ModeAuto), "OS sandbox mode: auto, seatbelt, bwrap, off")
+		noNet         = fs.Bool("no-net", false, "block direct network access (on macOS, still permits agent-cage --proxy-secret loopback proxy)")
+		allowEnvFiles = fs.Bool("allow-env-files", false, "allow the wrapped agent to read .env* / .dev.vars files (blocked by default)")
+		redactOutput  = fs.Bool("redact-output", false, "pipe stdout/stderr through secret redactor (disables direct TTY passthrough)")
+		auditLogPath  = fs.String("audit-log", auditlog.DefaultPath(), "path to local JSONL audit log (empty to disable)")
+
+		allowDirs        stringList
+		allowWriteDirs   stringList
+		denyReadDirs     stringList
+		passEnv          stringList
+		secretSpecs      stringList
+		proxySecretSpecs stringList
+		allowHosts       stringList
+	)
+
+	fs.Var(&allowDirs, "allow-dir", "extra directory readable by the wrapped agent (repeatable)")
+	fs.Var(&allowWriteDirs, "allow-write", "extra directory writable by the wrapped agent (repeatable)")
+	fs.Var(&denyReadDirs, "deny-read", "extra directory blocked from reads (repeatable)")
+	fs.Var(&passEnv, "pass-env", "host environment variable name to pass through after scrubbing (repeatable)")
+	fs.Var(&secretSpecs, "secret", "inject raw secret into child env: ENV_VAR=keychain-name or ENV_VAR=env:HOST_VAR (repeatable)")
+	fs.Var(&proxySecretSpecs, "proxy-secret", "domain-bound secret via local proxy (child gets placeholder only): ENV_VAR=source@host (repeatable)")
+	fs.Var(&allowHosts, "allow-host", "extra non-secret hostname allowed through the local proxy (repeatable)")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "agent-cage run: missing target command after `--`")
+		return 2
+	}
+	targetCmd := cmdArgs[0]
+	targetArgs := cmdArgs[1:]
+
+	agentName := *name
+	if agentName == "" {
+		agentName = defaultServerName(targetCmd, targetArgs)
+	}
+
+	logger := auditlog.New(*auditLogPath)
+	store := secrets.DefaultOSStore()
+
+	injectedEnv := make(map[string]string, len(secretSpecs))
+	redactMap := make(map[string]string, len(secretSpecs)+len(proxySecretSpecs))
+	for _, spec := range secretSpecs {
+		envName, val, err := secrets.ResolveSpec(spec, store)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] failed to resolve --secret %q: %v\n", spec, err)
+			return 1
+		}
+		injectedEnv[envName] = val
+		redactMap[envName] = val
+	}
+
+	proxyEnv, proxyRealSecrets, certDir, proxyPort, proxyCleanup, err := setupCredProxy(agentName, proxySecretSpecs, allowHosts, store, logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
+		return 1
+	}
+	defer proxyCleanup()
+	for k, v := range proxyEnv {
+		injectedEnv[k] = v
+	}
+	for k, v := range proxyRealSecrets {
+		redactMap[k] = v
+	}
+
+	finalAllowDirs := append([]string(nil), allowDirs...)
+	if certDir != "" {
+		finalAllowDirs = append(finalAllowDirs, certDir)
+	}
+	finalWriteDirs := append([]string(nil), allowWriteDirs...)
+	workDir := ""
+	if strings.TrimSpace(*workspace) != "" {
+		absWS, absErr := filepath.Abs(*workspace)
+		if absErr != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
+			return 2
+		}
+		finalWriteDirs = append(finalWriteDirs, absWS)
+		workDir = absWS
+	}
+
+	var allowLocalPorts []int
+	if proxyPort > 0 {
+		allowLocalPorts = []int{proxyPort}
+	}
+
+	sbCfg := sandbox.Config{
+		Mode:               sandbox.Mode(*sandboxMode),
+		AllowDirs:          finalAllowDirs,
+		AllowWriteDirs:     finalWriteDirs,
+		DenyReadDirs:       denyReadDirs,
+		NoNet:              *noNet,
+		AllowEnvFiles:      *allowEnvFiles,
+		PassEnv:            passEnv,
+		InjectedSecrets:    injectedEnv,
+		WorkDir:            workDir,
+		AllowLocalTCPPorts: allowLocalPorts,
+	}
+
+	cmd, resolvedMode, cleanup, err := sandbox.PrepareCommand(sbCfg, targetCmd, targetArgs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] sandbox setup failed: %v\n", err)
+		return 1
+	}
+	defer cleanup()
+
+	if resolvedMode == sandbox.ModeOff {
+		fmt.Fprintf(os.Stderr, "[agent-cage] WARNING: running %q with --sandbox=off (OS isolation disabled)\n", agentName)
+	}
+
+	var copyDone chan struct{}
+	if *redactOutput {
+		cmd.Stdin = os.Stdin
+		outPipe, err := cmd.StdoutPipe()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] stdout pipe failed: %v\n", err)
+			return 1
+		}
+		errPipe, err := cmd.StderrPipe()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] stderr pipe failed: %v\n", err)
+			return 1
+		}
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] failed to start %q: %v\n", targetCmd, err)
+			return 1
+		}
+		redactor := secrets.NewRedactor(redactMap)
+		streamProxy := mcp.NewProxy(mcp.ProxyConfig{
+			ServerName: agentName,
+			Redactor:   redactor,
+			Audit:      logger,
+			LogWriter:  os.Stderr,
+		})
+		copyDone = make(chan struct{})
+		go func() {
+			doneOut := make(chan struct{})
+			go func() {
+				streamProxy.CopyAndRedactStderr(outPipe, os.Stdout)
+				close(doneOut)
+			}()
+			streamProxy.CopyAndRedactStderr(errPipe, os.Stderr)
+			<-doneOut
+			close(copyDone)
+		}()
+	} else {
+		cmd.Stdin = os.Stdin
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] failed to start %q: %v\n", targetCmd, err)
+			return 1
+		}
+	}
+
+	_ = logger.Log(auditlog.Event{
+		Server:   agentName,
+		Action:   "run_start",
+		Decision: "started",
+		Metadata: map[string]string{
+			"sandbox":     string(resolvedMode),
+			"command":     filepath.Base(targetCmd),
+			"no_net":      fmt.Sprintf("%v", *noNet),
+			"cred_proxy":  fmt.Sprintf("%v", proxyPort > 0),
+			"redact_pipe": fmt.Sprintf("%v", *redactOutput),
+		},
+	})
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	go func() {
+		for sig := range sigCh {
+			if cmd.Process != nil {
+				_ = cmd.Process.Signal(sig)
+			}
+		}
+	}()
+
+	if copyDone != nil {
+		<-copyDone
+	}
+	waitErr := cmd.Wait()
+	signal.Stop(sigCh)
+
+	if waitErr != nil {
+		var ee interface{ ExitCode() int }
+		if errors.As(waitErr, &ee) {
+			return ee.ExitCode()
+		}
+		return 1
+	}
+	return 0
 }
 
 func runWrap(args []string) int {
@@ -101,13 +372,15 @@ func runWrap(args []string) int {
 		auditLogPath   = fs.String("audit-log", auditlog.DefaultPath(), "path to local JSONL audit log (empty to disable)")
 		workDir        = fs.String("workdir", "", "working directory for the wrapped MCP server")
 
-		allowDirs      stringList
-		allowWriteDirs stringList
-		denyReadDirs   stringList
-		passEnv        stringList
-		secretSpecs    stringList
-		allowTools     stringList
-		denyTools      stringList
+		allowDirs        stringList
+		allowWriteDirs   stringList
+		denyReadDirs     stringList
+		passEnv          stringList
+		secretSpecs      stringList
+		proxySecretSpecs stringList
+		allowHosts       stringList
+		allowTools       stringList
+		denyTools        stringList
 	)
 
 	fs.Var(&allowDirs, "allow-dir", "directory readable by the wrapped MCP server (repeatable)")
@@ -115,6 +388,8 @@ func runWrap(args []string) int {
 	fs.Var(&denyReadDirs, "deny-read", "extra directory blocked from reads (repeatable)")
 	fs.Var(&passEnv, "pass-env", "host environment variable name to pass through after scrubbing (repeatable)")
 	fs.Var(&secretSpecs, "secret", "inject secret into child env: ENV_VAR=keychain-name or ENV_VAR=env:HOST_VAR (repeatable)")
+	fs.Var(&proxySecretSpecs, "proxy-secret", "domain-bound secret via local proxy (child gets placeholder only): ENV_VAR=source@host (repeatable)")
+	fs.Var(&allowHosts, "allow-host", "extra non-secret hostname allowed through the local proxy (repeatable)")
 	fs.Var(&allowTools, "allow-tool", "glob pattern of allowed MCP tool names (repeatable; default allows all not denied)")
 	fs.Var(&denyTools, "deny-tool", "glob pattern of denied MCP tool names (repeatable)")
 
@@ -140,9 +415,12 @@ func runWrap(args []string) int {
 		resolvedPinPath = pin.PinPathFor(pin.DefaultDir(), serverName)
 	}
 
+	logger := auditlog.New(*auditLogPath)
+
 	// Resolve secrets from OS keychain or explicit env:HOST_VAR references.
 	store := secrets.DefaultOSStore()
 	injectedSecrets := make(map[string]string, len(secretSpecs))
+	redactSecrets := make(map[string]string, len(secretSpecs)+len(proxySecretSpecs))
 	for _, spec := range secretSpecs {
 		envName, val, err := secrets.ResolveSpec(spec, store)
 		if err != nil {
@@ -150,18 +428,42 @@ func runWrap(args []string) int {
 			return 1
 		}
 		injectedSecrets[envName] = val
+		redactSecrets[envName] = val
+	}
+
+	proxyEnv, proxyRealSecrets, certDir, proxyPort, proxyCleanup, err := setupCredProxy(serverName, proxySecretSpecs, allowHosts, store, logger)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
+		return 1
+	}
+	defer proxyCleanup()
+	for k, v := range proxyEnv {
+		injectedSecrets[k] = v
+	}
+	for k, v := range proxyRealSecrets {
+		redactSecrets[k] = v
+	}
+
+	finalAllowDirs := append([]string(nil), allowDirs...)
+	if certDir != "" {
+		finalAllowDirs = append(finalAllowDirs, certDir)
+	}
+	var allowLocalPorts []int
+	if proxyPort > 0 {
+		allowLocalPorts = []int{proxyPort}
 	}
 
 	sbCfg := sandbox.Config{
-		Mode:            sandbox.Mode(*sandboxMode),
-		AllowDirs:       allowDirs,
-		AllowWriteDirs:  allowWriteDirs,
-		DenyReadDirs:    denyReadDirs,
-		NoNet:           *noNet,
-		AllowEnvFiles:   *allowEnvFiles,
-		PassEnv:         passEnv,
-		InjectedSecrets: injectedSecrets,
-		WorkDir:         *workDir,
+		Mode:               sandbox.Mode(*sandboxMode),
+		AllowDirs:          finalAllowDirs,
+		AllowWriteDirs:     allowWriteDirs,
+		DenyReadDirs:       denyReadDirs,
+		NoNet:              *noNet,
+		AllowEnvFiles:      *allowEnvFiles,
+		PassEnv:            passEnv,
+		InjectedSecrets:    injectedSecrets,
+		WorkDir:            *workDir,
+		AllowLocalTCPPorts: allowLocalPorts,
 	}
 
 	cmd, resolvedMode, cleanup, err := sandbox.PrepareCommand(sbCfg, targetCmd, targetArgs)
@@ -187,7 +489,6 @@ func runWrap(args []string) int {
 		return 1
 	}
 
-	logger := auditlog.New(*auditLogPath)
 	if resolvedMode == sandbox.ModeOff {
 		fmt.Fprintf(os.Stderr, "[agent-cage] WARNING: running %q with --sandbox=off (OS isolation disabled)\n", serverName)
 	}
@@ -226,7 +527,7 @@ func runWrap(args []string) int {
 		BlockPoisoning: *blockPoisoning,
 		AllowTools:     allowTools,
 		DenyTools:      denyTools,
-		Redactor:       secrets.NewRedactor(injectedSecrets),
+		Redactor:       secrets.NewRedactor(redactSecrets),
 		Audit:          logger,
 		LogWriter:      os.Stderr,
 	})

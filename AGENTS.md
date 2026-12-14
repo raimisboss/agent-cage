@@ -7,14 +7,16 @@ Local-first, zero-surveillance security boundary for AI coding agents and Model 
 - **Zero external Go dependencies:** Uses only the Go standard library so the binary builds fast, runs with near-zero startup latency and introduces no third-party supply-chain risk.
 - **Native OS sandboxing (`internal/sandbox`):** Wraps MCP servers in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`) with default-deny access to sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, etc.) and clean environment scrubbing.
 - **Keychain secret injection & response scrubbing (`internal/secrets`):** Loads runtime secrets from macOS Keychain (`security`) or Linux libsecret (`secret-tool`), injects them only into the wrapped child process and automatically redacts injected secrets (plus common credential patterns) from stdout/stderr before the LLM or coding client sees them.
+- **Domain-bound credential proxy (`internal/credproxy`):** Keeps real API tokens completely outside child process memory by injecting opaque placeholders (`cage_tok_...`) into the child environment and substituting real secrets only inside HTTPS headers targeting explicitly allowlisted hosts via a local authenticated loopback proxy and ephemeral in-memory per-run CA.
 - **MCP JSON-RPC firewall & rug-pull pinning (`internal/mcp`, `internal/pin`):** Intercepts `tools/list` and `tools/call` over `STDIO`, computes canonical SHA-256 hashes of tool schemas, blocks silent tool-description mutations ("rug pulls") with a readable diff, detects tool-poisoning payloads and enforces `--allow-tool` / `--deny-tool` rules.
 - **Local config auditor (`internal/auditcfg`):** Scans local AI coding client configs (Claude Code, Cursor, Codex, VS Code, Antigravity) and repository ignore files for plaintext secrets, unwrapped MCP servers and exposed `.env` files.
 - **Local audit log (`internal/auditlog`):** Writes structured local JSONL events with zero telemetry and never logs raw secret values.
 
 ## Project Layout
 
-- `cmd/agent-cage/main.go` – CLI entrypoint (`wrap`, `audit`, `pin`, `secret`, `version`)
+- `cmd/agent-cage/main.go` – CLI entrypoint (`run`, `wrap`, `audit`, `pin`, `secret`, `version`)
 - `internal/sandbox/` – macOS Seatbelt and Linux `bubblewrap` process isolation + environment scrubber
+- `internal/credproxy/` – Local authenticated domain-bound HTTPS/reverse credential proxy + ephemeral in-memory CA + SSRF guard
 - `internal/secrets/` – OS keychain secret store adapter and streaming secret redactor
 - `internal/pin/` – Canonical SHA-256 MCP tool-schema pinning, diffing and poisoning heuristics
 - `internal/mcp/` – Transparent JSON-RPC 2.0 `STDIO` MCP proxy enforcing pins, tool policy and output redaction

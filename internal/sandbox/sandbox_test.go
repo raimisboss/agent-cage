@@ -40,11 +40,12 @@ func TestScrubEnvStripsUnapprovedHostSecrets(t *testing.T) {
 
 func TestBuildSeatbeltProfileIncludesCredentialAndNetDenies(t *testing.T) {
 	prof := BuildSeatbeltProfile(Config{
-		HomeDir:        "/Users/dev",
-		AllowDirs:      []string{"/Users/dev/project"},
-		AllowWriteDirs: []string{"/Users/dev/work"},
-		NoNet:          true,
-		AllowEnvFiles:  false,
+		HomeDir:            "/Users/dev",
+		AllowDirs:          []string{"/Users/dev/project"},
+		AllowWriteDirs:     []string{"/Users/dev/work"},
+		NoNet:              true,
+		AllowLocalTCPPorts: []int{54321},
+		AllowEnvFiles:      false,
 	})
 	for _, want := range []string{
 		`(deny mach-lookup`,
@@ -58,6 +59,7 @@ func TestBuildSeatbeltProfileIncludesCredentialAndNetDenies(t *testing.T) {
 		`(deny network-outbound (remote ip))`,
 		`"/var/run/mDNSResponder"`,
 		`"com.apple.dnssd.service"`,
+		`(remote tcp "localhost:54321")`,
 		`"/Users/dev/.ssh"`,
 		`"/Users/dev/.aws"`,
 		`"/Users/dev/Library/Application Support/Claude"`,
