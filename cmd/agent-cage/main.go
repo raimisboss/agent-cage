@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -314,14 +315,12 @@ func runSecret(args []string) int {
 			}
 			value = strings.TrimRight(string(data), "\r\n")
 		} else {
-			fmt.Fprintf(os.Stderr, "Enter secret value for %q (press Enter): ", name)
-			reader := bufio.NewReader(os.Stdin)
-			line, err := reader.ReadString('\n')
-			if err != nil && !errors.Is(err, io.EOF) {
+			var err error
+			value, err = readSecretNoEcho(fmt.Sprintf("Enter secret value for %q (hidden, press Enter): ", name))
+			if err != nil {
 				fmt.Fprintf(os.Stderr, "read input failed: %v\n", err)
 				return 1
 			}
-			value = strings.TrimRight(line, "\r\n")
 		}
 		if value == "" {
 			fmt.Fprintln(os.Stderr, "aborted: empty secret value")
@@ -443,4 +442,61 @@ func runPin(args []string) int {
 		fmt.Fprintf(os.Stderr, "unknown pin subcommand %q (expected list, show, reset)\n", args[0])
 		return 2
 	}
+}
+
+// readSecretNoEcho reads a secret line from an interactive TTY with terminal echo disabled
+// using standard POSIX stty (zero external dependencies) and always restores echo on exit or Ctrl-C.
+func readSecretNoEcho(prompt string) (string, error) {
+	fmt.Fprint(os.Stderr, prompt)
+
+	tty, ttyErr := os.OpenFile("/dev/tty", os.O_RDWR, 0)
+	if ttyErr == nil {
+		defer tty.Close()
+		setEcho := func(enabled bool) {
+			arg := "-echo"
+			if enabled {
+				arg = "echo"
+			}
+			c := exec.Command("stty", arg)
+			c.Stdin = tty
+			_ = c.Run()
+		}
+		setEcho(false)
+		defer func() {
+			setEcho(true)
+			fmt.Fprintln(os.Stderr)
+		}()
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		done := make(chan struct{})
+		defer func() {
+			signal.Stop(sigCh)
+			close(done)
+		}()
+		go func() {
+			select {
+			case <-sigCh:
+				setEcho(true)
+				fmt.Fprintln(os.Stderr)
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+
+		reader := bufio.NewReader(tty)
+		line, err := reader.ReadString('\n')
+		if err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return strings.TrimRight(line, "\r\n"), nil
+	}
+
+	// Fallback if /dev/tty is unavailable.
+	reader := bufio.NewReader(os.Stdin)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	return strings.TrimRight(line, "\r\n"), nil
 }

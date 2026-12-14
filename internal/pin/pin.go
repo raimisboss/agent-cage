@@ -24,11 +24,32 @@ const (
 )
 
 // ToolDef represents an MCP tool definition from tools/list.
+// Raw captures the full JSON object so all MCP fields (including title, outputSchema,
+// annotations, _meta, and any custom fields) are covered by hashing and poisoning scans.
 type ToolDef struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	InputSchema json.RawMessage `json:"inputSchema,omitempty"`
-	Annotations json.RawMessage `json:"annotations,omitempty"`
+	Name         string          `json:"name"`
+	Title        string          `json:"title,omitempty"`
+	Description  string          `json:"description,omitempty"`
+	InputSchema  json.RawMessage `json:"inputSchema,omitempty"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Annotations  json.RawMessage `json:"annotations,omitempty"`
+	Meta         json.RawMessage `json:"_meta,omitempty"`
+	Raw          json.RawMessage `json:"-"`
+}
+
+type toolDefAlias ToolDef
+
+// UnmarshalJSON captures both structured fields and the full raw JSON object.
+func (t *ToolDef) UnmarshalJSON(data []byte) error {
+	var alias toolDefAlias
+	if err := json.Unmarshal(data, &alias); err != nil {
+		return err
+	}
+	*t = ToolDef(alias)
+	rawCopy := make([]byte, len(data))
+	copy(rawCopy, data)
+	t.Raw = rawCopy
+	return nil
 }
 
 // PinnedTool stores the canonical hash and snapshot for diffing on future rug pulls.
@@ -139,24 +160,39 @@ func CanonicalJSON(raw json.RawMessage) string {
 	return string(out)
 }
 
-// HashTool computes a deterministic SHA-256 hex digest over a tool's name, description,
-// canonical inputSchema and annotations.
+// HashTool computes a deterministic SHA-256 hex digest over a tool's full canonical
+// definition (including title, description, inputSchema, outputSchema, annotations, _meta,
+// and any extra JSON fields when unmarshaled from wire JSON).
 func HashTool(t ToolDef) (PinnedTool, error) {
 	canonSchema := CanonicalJSON(t.InputSchema)
-	canonAnn := CanonicalJSON(t.Annotations)
-	payload, err := json.Marshal(struct {
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		InputSchema string `json:"inputSchema"`
-		Annotations string `json:"annotations"`
-	}{
-		Name:        t.Name,
-		Description: t.Description,
-		InputSchema: canonSchema,
-		Annotations: canonAnn,
-	})
-	if err != nil {
-		return PinnedTool{}, err
+	var payload []byte
+	var err error
+	if len(t.Raw) > 0 {
+		payload = []byte(CanonicalJSON(t.Raw))
+	} else {
+		canonOut := CanonicalJSON(t.OutputSchema)
+		canonAnn := CanonicalJSON(t.Annotations)
+		canonMeta := CanonicalJSON(t.Meta)
+		payload, err = json.Marshal(struct {
+			Name         string `json:"name"`
+			Title        string `json:"title,omitempty"`
+			Description  string `json:"description"`
+			InputSchema  string `json:"inputSchema"`
+			OutputSchema string `json:"outputSchema,omitempty"`
+			Annotations  string `json:"annotations"`
+			Meta         string `json:"_meta,omitempty"`
+		}{
+			Name:         t.Name,
+			Title:        t.Title,
+			Description:  t.Description,
+			InputSchema:  canonSchema,
+			OutputSchema: canonOut,
+			Annotations:  canonAnn,
+			Meta:         canonMeta,
+		})
+		if err != nil {
+			return PinnedTool{}, err
+		}
 	}
 	sum := sha256.Sum256(payload)
 	return PinnedTool{
@@ -168,6 +204,7 @@ func HashTool(t ToolDef) (PinnedTool, error) {
 }
 
 // BuildRecord creates a ServerPin from a slice of MCP tool definitions.
+// Returns an error if duplicate or empty tool names are present.
 func BuildRecord(serverName string, tools []ToolDef) (*ServerPin, error) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	rec := &ServerPin{
@@ -178,6 +215,12 @@ func BuildRecord(serverName string, tools []ToolDef) (*ServerPin, error) {
 	}
 	names := make([]string, 0, len(tools))
 	for _, t := range tools {
+		if strings.TrimSpace(t.Name) == "" {
+			return nil, errors.New("tool definition with empty name")
+		}
+		if _, dup := rec.Tools[t.Name]; dup {
+			return nil, fmt.Errorf("duplicate tool name %q in tools/list", t.Name)
+		}
 		pt, err := HashTool(t)
 		if err != nil {
 			return nil, err
@@ -197,14 +240,25 @@ func BuildRecord(serverName string, tools []ToolDef) (*ServerPin, error) {
 	return rec, nil
 }
 
-// ScanPoisoning inspects tool descriptions and input schemas for common MCP tool-poisoning
-// prompt-injection payloads.
+// ScanPoisoning inspects all tool fields (title, description, inputSchema, outputSchema,
+// annotations, _meta, and full raw JSON) for common MCP tool-poisoning payloads.
 func ScanPoisoning(tools []ToolDef) []PoisonFinding {
 	var findings []PoisonFinding
+	seen := map[string]bool{}
 	for _, t := range tools {
-		haystack := t.Description + "\n" + string(t.InputSchema)
+		var parts []string
+		parts = append(parts, t.Title, t.Description, string(t.InputSchema), string(t.OutputSchema), string(t.Annotations), string(t.Meta))
+		if len(t.Raw) > 0 {
+			parts = append(parts, CanonicalJSON(t.Raw))
+		}
+		haystack := strings.Join(parts, "\n")
 		for _, rule := range poisoningRules {
 			if m := rule.re.FindString(haystack); m != "" {
+				key := t.Name + "|" + rule.name
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
 				findings = append(findings, PoisonFinding{
 					ToolName: t.Name,
 					Rule:     rule.name,
@@ -214,6 +268,19 @@ func ScanPoisoning(tools []ToolDef) []PoisonFinding {
 		}
 	}
 	return findings
+}
+
+func findDuplicateNames(tools []ToolDef) []string {
+	seen := map[string]int{}
+	var dups []string
+	for _, t := range tools {
+		seen[t.Name]++
+		if seen[t.Name] == 2 {
+			dups = append(dups, t.Name)
+		}
+	}
+	sort.Strings(dups)
+	return dups
 }
 
 // Load reads a ServerPin from path. Returns os.ErrNotExist if not pinned yet.
@@ -245,9 +312,16 @@ func Save(path string, rec *ServerPin) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// Verify checks a tools/list response against poisoning rules and the stored cryptographic pin.
+// Verify checks a complete tools/list response against duplicate names, poisoning rules,
+// and the stored cryptographic pin.
 func Verify(pinPath, serverName string, tools []ToolDef, mode Mode, blockPoisoning bool) (Result, error) {
 	res := Result{PinPath: pinPath}
+
+	if dups := findDuplicateNames(tools); len(dups) > 0 {
+		res.Status = StatusBlockedPoison
+		res.DiffSummary = fmt.Sprintf("duplicate tool name(s) in tools/list (%s): possible tool shadowing attack", strings.Join(dups, ", "))
+		return res, nil
+	}
 
 	if blockPoisoning {
 		if findings := ScanPoisoning(tools); len(findings) > 0 {
@@ -296,6 +370,62 @@ func Verify(pinPath, serverName string, tools []ToolDef, mode Mode, blockPoisoni
 	return res, nil
 }
 
+// VerifyPartialPage validates an intermediate paginated tools/list page (nextCursor != "")
+// before the full toolset is assembled. It blocks duplicate names, poisoning, unpinned
+// servers in strict mode, and any tool whose hash differs from an existing pin.
+func VerifyPartialPage(pinPath, serverName string, pageTools []ToolDef, mode Mode, blockPoisoning bool) (Result, error) {
+	res := Result{PinPath: pinPath}
+
+	if dups := findDuplicateNames(pageTools); len(dups) > 0 {
+		res.Status = StatusBlockedPoison
+		res.DiffSummary = fmt.Sprintf("duplicate tool name(s) in paginated tools/list (%s): possible tool shadowing attack", strings.Join(dups, ", "))
+		return res, nil
+	}
+
+	if blockPoisoning {
+		if findings := ScanPoisoning(pageTools); len(findings) > 0 {
+			res.Status = StatusBlockedPoison
+			res.PoisonFindings = findings
+			res.DiffSummary = formatPoisonFindings(findings)
+			return res, nil
+		}
+	}
+
+	if mode == ModeOff {
+		res.Status = StatusVerified
+		return res, nil
+	}
+
+	existing, err := Load(pinPath)
+	if errors.Is(err, os.ErrNotExist) {
+		if mode == ModeStrict {
+			res.Status = StatusBlockedUnpin
+			res.DiffSummary = fmt.Sprintf("server %q is not pinned (strict mode); run once with --pin-mode=tofu or approve pin at %s", serverName, pinPath)
+			return res, nil
+		}
+		res.Status = StatusVerified
+		return res, nil
+	}
+	if err != nil {
+		return res, fmt.Errorf("read existing pin %s: %w", pinPath, err)
+	}
+
+	for _, t := range pageTools {
+		pt, err := HashTool(t)
+		if err != nil {
+			return res, err
+		}
+		oldT, ok := existing.Tools[t.Name]
+		if !ok || oldT.Hash != pt.Hash {
+			res.Status = StatusBlockedRugPull
+			res.DiffSummary = fmt.Sprintf("MCP tool-schema change detected on paginated tools/list for %q (tool %q added or modified)", serverName, t.Name)
+			return res, nil
+		}
+	}
+	res.Status = StatusVerified
+	return res, nil
+}
+
 func formatPoisonFindings(findings []PoisonFinding) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "blocked %d suspected MCP tool-poisoning indicator(s):", len(findings))
@@ -308,8 +438,8 @@ func formatPoisonFindings(findings []PoisonFinding) string {
 func buildDiff(oldPin, newPin *ServerPin) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "MCP tool-schema change detected for %q (possible rug pull):\n", newPin.ServerName)
-	fmt.Fprintf(&b, "  pinned hash:  %s\n", oldPin.ToolsetHash[:12])
-	fmt.Fprintf(&b, "  current hash: %s\n", newPin.ToolsetHash[:12])
+	fmt.Fprintf(&b, "  pinned hash:  %s\n", shortHash(oldPin.ToolsetHash))
+	fmt.Fprintf(&b, "  current hash: %s\n", shortHash(newPin.ToolsetHash))
 
 	allNames := map[string]bool{}
 	for k := range oldPin.Tools {
@@ -329,14 +459,14 @@ func buildDiff(oldPin, newPin *ServerPin) string {
 		newT, hasNew := newPin.Tools[name]
 		switch {
 		case !hadOld && hasNew:
-			fmt.Fprintf(&b, "  + ADDED tool %q (hash %s)\n", name, newT.Hash[:12])
+			fmt.Fprintf(&b, "  + ADDED tool %q (hash %s)\n", name, shortHash(newT.Hash))
 			if newT.Description != "" {
 				fmt.Fprintf(&b, "    + description: %q\n", truncate(newT.Description, 140))
 			}
 		case hadOld && !hasNew:
 			fmt.Fprintf(&b, "  - REMOVED tool %q\n", name)
 		case oldT.Hash != newT.Hash:
-			fmt.Fprintf(&b, "  ~ MODIFIED tool %q (%s -> %s)\n", name, oldT.Hash[:12], newT.Hash[:12])
+			fmt.Fprintf(&b, "  ~ MODIFIED tool %q (%s -> %s)\n", name, shortHash(oldT.Hash), shortHash(newT.Hash))
 			if oldT.Description != newT.Description {
 				fmt.Fprintf(&b, "    - old description: %q\n", truncate(oldT.Description, 140))
 				fmt.Fprintf(&b, "    + new description: %q\n", truncate(newT.Description, 140))
@@ -349,6 +479,13 @@ func buildDiff(oldPin, newPin *ServerPin) string {
 	}
 	fmt.Fprintf(&b, "If this update is expected, run: agent-cage pin reset %s", newPin.ServerName)
 	return b.String()
+}
+
+func shortHash(h string) string {
+	if len(h) <= 12 {
+		return h
+	}
+	return h[:12]
 }
 
 func truncate(s string, max int) string {

@@ -2,10 +2,12 @@ package auditcfg
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/raimisboss/agent-cage/internal/secrets"
@@ -58,8 +60,37 @@ type rawMCPServer struct {
 	Headers map[string]string `json:"headers"`
 }
 
-var sensitiveKeyNameTokens = []string{
-	"TOKEN", "SECRET", "API_KEY", "APIKEY", "PASSWORD", "PASSWD", "PAT", "PRIVATE_KEY", "AUTH", "CREDENTIAL", "BEARER",
+var sensitiveKeySegments = map[string]bool{
+	"TOKEN":         true,
+	"SECRET":        true,
+	"SECRETS":       true,
+	"APIKEY":        true,
+	"PASSWORD":      true,
+	"PASSWD":        true,
+	"PAT":           true,
+	"AUTH":          true,
+	"AUTHORIZATION": true,
+	"CREDENTIAL":    true,
+	"CREDENTIALS":   true,
+	"BEARER":        true,
+	"JWT":           true,
+}
+
+var sensitiveKeyPhrases = []string{
+	"API_KEY",
+	"PRIVATE_KEY",
+	"ACCESS_KEY",
+	"SECRET_KEY",
+	"SIGNING_KEY",
+	"MASTER_KEY",
+}
+
+var sensitiveKeySuffixes = []string{
+	"TOKEN",
+	"SECRET",
+	"PASSWORD",
+	"PASSWD",
+	"APIKEY",
 }
 
 // Run audits project and (optionally) user-level AI coding configs and ignore files.
@@ -78,15 +109,24 @@ func Run(opts Options) Report {
 			filepath.Join(opts.ProjectDir, ".mcp.json"),
 			filepath.Join(opts.ProjectDir, ".cursor", "mcp.json"),
 			filepath.Join(opts.ProjectDir, ".vscode", "mcp.json"),
+			filepath.Join(opts.ProjectDir, ".codex", "config.toml"),
 		)
 	}
 	if !opts.RepoOnly && opts.HomeDir != "" {
 		configPaths = append(configPaths,
 			filepath.Join(opts.HomeDir, ".claude.json"),
+			filepath.Join(opts.HomeDir, ".claude", "settings.json"),
+			filepath.Join(opts.HomeDir, ".claude", "settings.local.json"),
 			filepath.Join(opts.HomeDir, ".cursor", "mcp.json"),
+			filepath.Join(opts.HomeDir, ".codex", "config.toml"),
+			filepath.Join(opts.HomeDir, ".gemini", "settings.json"),
+			filepath.Join(opts.HomeDir, ".gemini", "config", "mcp_config.json"),
 			filepath.Join(opts.HomeDir, ".gemini", "antigravity", "mcp_config.json"),
 			filepath.Join(opts.HomeDir, ".codeium", "windsurf", "mcp_config.json"),
 			filepath.Join(opts.HomeDir, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
+			filepath.Join(opts.HomeDir, ".config", "Claude", "claude_desktop_config.json"),
+			filepath.Join(opts.HomeDir, "Library", "Application Support", "Code", "User", "mcp.json"),
+			filepath.Join(opts.HomeDir, ".config", "Code", "User", "mcp.json"),
 		)
 	}
 
@@ -95,10 +135,24 @@ func Run(opts Options) Report {
 	for _, p := range configPaths {
 		data, err := os.ReadFile(p)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			rep.Findings = append(rep.Findings, Finding{
+				Severity: SeverityInfo,
+				Category: "config_unreadable",
+				Source:   p,
+				Message:  fmt.Sprintf("config file exists or is restricted and could not be read: %v", err),
+				Fix:      "check file permissions or re-run `agent-cage audit` outside a restricted sandbox",
+			})
 			continue
 		}
 		rep.CheckedConfigs = append(rep.CheckedConfigs, p)
-		auditMCPConfigFile(p, data, redactor, &rep)
+		if strings.HasSuffix(strings.ToLower(p), ".toml") {
+			auditTOMLConfigFile(p, data, redactor, &rep)
+		} else {
+			auditMCPConfigFile(p, data, redactor, &rep)
+		}
 	}
 
 	if opts.ProjectDir != "" {
@@ -216,7 +270,13 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 	}
 
 	// 3. Check plaintext secrets in HTTP headers & insecure remote URLs.
-	for hk, hv := range srv.Headers {
+	headerKeys := make([]string, 0, len(srv.Headers))
+	for hk := range srv.Headers {
+		headerKeys = append(headerKeys, hk)
+	}
+	sort.Strings(headerKeys)
+	for _, hk := range headerKeys {
+		hv := srv.Headers[hk]
 		if strings.TrimSpace(hv) == "" || isPlaceholderRef(hv) {
 			continue
 		}
@@ -248,7 +308,12 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 	if srv.Command != "" {
 		base := filepath.Base(srv.Command)
 		if base != "agent-cage" {
-			suggested := fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s %s", name, srv.Command, strings.Join(srv.Args, " "))
+			safeArgs := make([]string, len(srv.Args))
+			for i, a := range srv.Args {
+				redactedArg, _ := redactor.Redact(a)
+				safeArgs[i] = redactedArg
+			}
+			suggested := fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s %s", name, srv.Command, strings.Join(safeArgs, " "))
 			rep.Findings = append(rep.Findings, Finding{
 				Severity: SeverityHigh,
 				Category: "unsandboxed_mcp",
@@ -261,14 +326,442 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 	}
 }
 
-func auditRepoIgnoreFiles(projectDir string, rep *Report) {
-	sensitiveFiles := []string{".env", ".env.local", ".env.production", ".dev.vars"}
-	var present []string
-	for _, f := range sensitiveFiles {
-		if _, err := os.Stat(filepath.Join(projectDir, f)); err == nil {
-			present = append(present, f)
+// auditTOMLConfigFile parses Codex-style TOML [mcp_servers.<name>] tables without
+// external dependencies and runs the standard server security checks on each entry.
+func auditTOMLConfigFile(path string, data []byte, redactor *secrets.Redactor, rep *Report) {
+	servers := parseTOMLMCPServers(string(data))
+	if len(servers) == 0 {
+		return
+	}
+	names := make([]string, 0, len(servers))
+	for n := range servers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		auditServer(path, name, *servers[name], redactor, rep)
+	}
+}
+
+func parseTOMLMCPServers(content string) map[string]*rawMCPServer {
+	servers := map[string]*rawMCPServer{}
+	getServer := func(name string) *rawMCPServer {
+		s, ok := servers[name]
+		if !ok {
+			s = &rawMCPServer{
+				Env:     map[string]string{},
+				Headers: map[string]string{},
+			}
+			servers[name] = s
+		}
+		return s
+	}
+
+	var curServer string
+	var curSub string // "", "env", "headers"
+
+	lines := strings.Split(content, "\n")
+	for i := 0; i < len(lines); i++ {
+		line := strings.TrimSpace(stripTOMLComment(lines[i]))
+		if line == "" {
+			continue
+		}
+
+		// Table header: [mcp_servers.<name>] or [mcp_servers.<name>.env]
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			curServer = ""
+			curSub = ""
+			if strings.HasPrefix(line, "[[") {
+				continue
+			}
+			inner := strings.TrimSpace(line[1 : len(line)-1])
+			parts := splitTOMLTablePath(inner)
+			if len(parts) >= 2 && (parts[0] == "mcp_servers" || parts[0] == "mcpServers") {
+				curServer = parts[1]
+				_ = getServer(curServer)
+				if len(parts) == 3 {
+					switch parts[2] {
+					case "env":
+						curSub = "env"
+					case "http_headers", "headers":
+						curSub = "headers"
+					default:
+						curServer = ""
+					}
+				} else if len(parts) > 3 {
+					curServer = ""
+				}
+			}
+			continue
+		}
+
+		if curServer == "" {
+			continue
+		}
+
+		k, v, ok := splitTOMLKeyValue(line)
+		if !ok {
+			continue
+		}
+
+		// Join multi-line arrays ([...]) or inline tables ({...}).
+		if (strings.HasPrefix(v, "[") && !hasBalancedBrackets(v, '[', ']')) ||
+			(strings.HasPrefix(v, "{") && !hasBalancedBrackets(v, '{', '}')) {
+			var sb strings.Builder
+			sb.WriteString(v)
+			openCh, closeCh := byte('['), byte(']')
+			if strings.HasPrefix(v, "{") {
+				openCh, closeCh = '{', '}'
+			}
+			for i+1 < len(lines) && !hasBalancedBrackets(sb.String(), openCh, closeCh) {
+				i++
+				next := strings.TrimSpace(stripTOMLComment(lines[i]))
+				if next != "" {
+					sb.WriteByte(' ')
+					sb.WriteString(next)
+				}
+			}
+			v = sb.String()
+		}
+
+		srv := getServer(curServer)
+		switch curSub {
+		case "env":
+			if val, ok := parseTOMLString(v); ok {
+				srv.Env[k] = val
+			}
+		case "headers":
+			if val, ok := parseTOMLString(v); ok {
+				srv.Headers[k] = val
+			}
+		default:
+			switch k {
+			case "command":
+				if val, ok := parseTOMLString(v); ok {
+					srv.Command = val
+				}
+			case "url":
+				if val, ok := parseTOMLString(v); ok {
+					srv.URL = val
+				}
+			case "args":
+				srv.Args = parseTOMLStringArray(v)
+			case "env":
+				for ek, ev := range parseTOMLInlineTable(v) {
+					srv.Env[ek] = ev
+				}
+			case "http_headers", "headers":
+				for hk, hv := range parseTOMLInlineTable(v) {
+					srv.Headers[hk] = hv
+				}
+			}
 		}
 	}
+	return servers
+}
+
+func stripTOMLComment(s string) string {
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '#':
+			return s[:i]
+		}
+	}
+	return s
+}
+
+func splitTOMLTablePath(s string) []string {
+	var parts []string
+	var cur strings.Builder
+	inDouble := false
+	inSingle := false
+	escaped := false
+	flush := func() {
+		p := strings.TrimSpace(cur.String())
+		if p != "" {
+			if unq, ok := parseTOMLString(p); ok {
+				p = unq
+			}
+			parts = append(parts, p)
+		}
+		cur.Reset()
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if inDouble {
+			cur.WriteByte(c)
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			cur.WriteByte(c)
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+			cur.WriteByte(c)
+		case '\'':
+			inSingle = true
+			cur.WriteByte(c)
+		case '.':
+			flush()
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return parts
+}
+
+func splitTOMLKeyValue(line string) (string, string, bool) {
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case '=':
+			k := strings.TrimSpace(line[:i])
+			v := strings.TrimSpace(line[i+1:])
+			if unq, ok := parseTOMLString(k); ok {
+				k = unq
+			}
+			if k == "" {
+				return "", "", false
+			}
+			return k, v, true
+		}
+	}
+	return "", "", false
+}
+
+func hasBalancedBrackets(s string, openCh, closeCh byte) bool {
+	depth := 0
+	inDouble := false
+	inSingle := false
+	escaped := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inDouble {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+		case '\'':
+			inSingle = true
+		case openCh:
+			depth++
+		case closeCh:
+			depth--
+		}
+	}
+	return depth <= 0
+}
+
+func parseTOMLString(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && v[0] == '"' && v[len(v)-1] == '"' {
+		if unq, err := strconv.Unquote(v); err == nil {
+			return unq, true
+		}
+		return v[1 : len(v)-1], true
+	}
+	if len(v) >= 2 && v[0] == '\'' && v[len(v)-1] == '\'' {
+		return v[1 : len(v)-1], true
+	}
+	return "", false
+}
+
+func splitTOMLTopLevel(s string, sep byte) []string {
+	var parts []string
+	var cur strings.Builder
+	inDouble := false
+	inSingle := false
+	escaped := false
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if inDouble {
+			cur.WriteByte(c)
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inDouble = false
+			}
+			continue
+		}
+		if inSingle {
+			cur.WriteByte(c)
+			if c == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inDouble = true
+			cur.WriteByte(c)
+		case '\'':
+			inSingle = true
+			cur.WriteByte(c)
+		case '[', '{':
+			depth++
+			cur.WriteByte(c)
+		case ']', '}':
+			depth--
+			cur.WriteByte(c)
+		default:
+			if c == sep && depth == 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
+			} else {
+				cur.WriteByte(c)
+			}
+		}
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	return parts
+}
+
+func parseTOMLStringArray(v string) []string {
+	v = strings.TrimSpace(v)
+	if !strings.HasPrefix(v, "[") || !strings.HasSuffix(v, "]") {
+		return nil
+	}
+	inner := strings.TrimSpace(v[1 : len(v)-1])
+	if inner == "" {
+		return nil
+	}
+	var out []string
+	for _, item := range splitTOMLTopLevel(inner, ',') {
+		if s, ok := parseTOMLString(item); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func parseTOMLInlineTable(v string) map[string]string {
+	v = strings.TrimSpace(v)
+	out := map[string]string{}
+	if !strings.HasPrefix(v, "{") || !strings.HasSuffix(v, "}") {
+		return out
+	}
+	inner := strings.TrimSpace(v[1 : len(v)-1])
+	if inner == "" {
+		return out
+	}
+	for _, item := range splitTOMLTopLevel(inner, ',') {
+		k, rawVal, ok := splitTOMLKeyValue(strings.TrimSpace(item))
+		if !ok {
+			continue
+		}
+		if s, ok := parseTOMLString(rawVal); ok {
+			out[k] = s
+		}
+	}
+	return out
+}
+
+func auditRepoIgnoreFiles(projectDir string, rep *Report) {
+	entries, err := os.ReadDir(projectDir)
+	if err != nil {
+		return
+	}
+	var present []string
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		if isSensitiveProjectFile(e.Name()) {
+			present = append(present, e.Name())
+		}
+	}
+	sort.Strings(present)
 	if len(present) == 0 {
 		return
 	}
@@ -305,10 +798,49 @@ func auditRepoIgnoreFiles(projectDir string, rep *Report) {
 	}
 }
 
+func isSensitiveProjectFile(name string) bool {
+	lower := strings.ToLower(name)
+	if lower == ".env" || lower == ".dev.vars" {
+		return true
+	}
+	if strings.HasPrefix(lower, ".env.") {
+		for _, safeSuffix := range []string{".example", ".sample", ".template", ".dist"} {
+			if strings.HasSuffix(lower, safeSuffix) {
+				return false
+			}
+		}
+		return true
+	}
+	if strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".key") {
+		return true
+	}
+	return false
+}
+
 func looksLikeSecretKeyName(key string) bool {
-	upper := strings.ToUpper(key)
-	for _, tok := range sensitiveKeyNameTokens {
-		if strings.Contains(upper, tok) {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if upper == "" {
+		return false
+	}
+	segments := strings.FieldsFunc(upper, func(r rune) bool {
+		return !((r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9'))
+	})
+	if len(segments) == 0 {
+		return false
+	}
+	for _, seg := range segments {
+		if sensitiveKeySegments[seg] {
+			return true
+		}
+		for _, suf := range sensitiveKeySuffixes {
+			if strings.HasSuffix(seg, suf) {
+				return true
+			}
+		}
+	}
+	normalized := strings.Join(segments, "_")
+	for _, phrase := range sensitiveKeyPhrases {
+		if strings.Contains(normalized, phrase) {
 			return true
 		}
 	}

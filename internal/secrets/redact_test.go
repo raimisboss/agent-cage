@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"net/url"
 	"strings"
 	"testing"
@@ -14,24 +15,55 @@ func TestRedactorCatchesRawBase64URLEncodedAndPatterns(t *testing.T) {
 	})
 
 	b64 := base64.StdEncoding.EncodeToString([]byte(rawSecret))
+	b64URL := base64.URLEncoding.EncodeToString([]byte(rawSecret))
 	urlEnc := url.QueryEscape(rawSecret)
-	input := "raw=" + rawSecret + " b64=" + b64 + " url=" + urlEnc + " aws=AKIAIOSFODNN7EXAMPLE"
+	pathEnc := url.PathEscape(rawSecret)
+	hexEnc := hex.EncodeToString([]byte(rawSecret))
+	input := "raw=" + rawSecret + " b64=" + b64 + " b64url=" + b64URL + " url=" + urlEnc + " path=" + pathEnc + " hex=" + hexEnc + " aws=AKIAIOSFODNN7EXAMPLE"
 
 	clean, hits := r.Redact(input)
-	if strings.Contains(clean, rawSecret) {
-		t.Fatalf("raw secret leaked in output: %s", clean)
+	for name, leak := range map[string]string{
+		"raw":    rawSecret,
+		"b64":    b64,
+		"b64url": b64URL,
+		"url":    urlEnc,
+		"path":   pathEnc,
+		"hex":    hexEnc,
+		"aws":    "AKIAIOSFODNN7EXAMPLE",
+	} {
+		if strings.Contains(clean, leak) {
+			t.Fatalf("%s secret leaked in output: %s", name, clean)
+		}
 	}
-	if strings.Contains(clean, b64) {
-		t.Fatalf("base64-encoded secret leaked in output: %s", clean)
+	if len(hits) < 4 {
+		t.Fatalf("expected at least 4 redaction hits, got %v", hits)
 	}
-	if strings.Contains(clean, urlEnc) {
-		t.Fatalf("URL-encoded secret leaked in output: %s", clean)
+}
+
+func TestRedactJSONMessageDefeatsUnicodeAndSlashEscaping(t *testing.T) {
+	secret := `my-secret-"quoted"&<tag>/path`
+	r := NewRedactor(map[string]string{"API_KEY": secret})
+
+	// Deliberately obfuscate ASCII characters with \u00xx escapes inside JSON.
+	obfuscated := `{"jsonrpc":"2.0","id":1,"result":{"text":"\u006dy-secret-\"quoted\"\u0026\u003ctag\u003e\/path","pat":"\u0067hp_1234567890abcdefghijklmnopqrstuv"}}`
+	clean, hits := r.RedactJSONMessage(obfuscated)
+	if len(hits) < 2 {
+		t.Fatalf("expected both API_KEY and GITHUB_TOKEN redaction hits, got %v (clean=%s)", hits, clean)
 	}
-	if strings.Contains(clean, "AKIAIOSFODNN7EXAMPLE") {
-		t.Fatalf("AWS access key pattern leaked in output: %s", clean)
+	if strings.Contains(clean, "quoted") || strings.Contains(clean, "1234567890") {
+		t.Fatalf("obfuscated secret leaked in JSON message: %s", clean)
 	}
-	if len(hits) < 3 {
-		t.Fatalf("expected at least 3 redaction hits, got %v", hits)
+	if !strings.Contains(clean, "[REDACTED:agent-cage:API_KEY]") || !strings.Contains(clean, "[REDACTED:agent-cage:GITHUB_TOKEN]") {
+		t.Fatalf("expected redaction markers in JSON output: %s", clean)
+	}
+}
+
+func TestValidateNameRejectsLeadingDash(t *testing.T) {
+	if err := validateName("-w"); err == nil {
+		t.Fatalf("expected validateName to reject leading '-'")
+	}
+	if err := validateName("github-pat_1.0"); err != nil {
+		t.Fatalf("expected valid secret name to pass, got %v", err)
 	}
 }
 

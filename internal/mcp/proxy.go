@@ -2,16 +2,31 @@ package mcp
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"path"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/raimisboss/agent-cage/internal/auditlog"
 	"github.com/raimisboss/agent-cage/internal/pin"
 	"github.com/raimisboss/agent-cage/internal/secrets"
+)
+
+const (
+	maxLineBytes = 16 * 1024 * 1024 // 16 MiB cap per JSON-RPC or stderr line
+	maxPending   = 4096
+)
+
+var (
+	rePrivateKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePrivateKeyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	errLineTooLong    = errors.New("line exceeds maximum allowed size")
 )
 
 // ProxyConfig configures the JSON-RPC 2.0 STDIO MCP security firewall.
@@ -46,7 +61,8 @@ type toolsCallParams struct {
 }
 
 type toolsListResult struct {
-	Tools []pin.ToolDef `json:"tools"`
+	Tools      []pin.ToolDef `json:"tools"`
+	NextCursor string        `json:"nextCursor,omitempty"`
 }
 
 // Proxy relays line-delimited JSON-RPC 2.0 messages between an MCP client (stdin/stdout)
@@ -55,10 +71,12 @@ type toolsListResult struct {
 type Proxy struct {
 	cfg ProxyConfig
 
-	mu      sync.Mutex
-	pending map[string]pendingRequest
-	writeMu sync.Mutex
-	logMu   sync.Mutex
+	mu            sync.Mutex
+	pending       map[string]pendingRequest
+	serverBlocked bool
+	pagedTools    []pin.ToolDef
+	writeMu       sync.Mutex
+	logMu         sync.Mutex
 }
 
 func (p *Proxy) logf(format string, args ...any) {
@@ -104,19 +122,37 @@ func (p *Proxy) Run(clientIn io.Reader, clientOut io.Writer, childIn io.WriteClo
 }
 
 // CopyAndRedactStderr streams the child server's stderr through the secret redactor
-// so crash dumps or debug output cannot leak injected secrets.
+// (including multi-line PEM private key blocks) so crash dumps cannot leak secrets.
 func (p *Proxy) CopyAndRedactStderr(childErr io.Reader, dst io.Writer) {
 	reader := bufio.NewReaderSize(childErr, 64*1024)
+	inPrivateKey := false
 	for {
-		line, err := reader.ReadString('\n')
+		line, err := readLineCapped(reader, maxLineBytes)
 		if len(line) > 0 {
-			clean, hits := p.cfg.Redactor.Redact(line)
-			if len(hits) > 0 {
-				p.logAudit("stderr_redact", "redacted", "redacted secret from child stderr", map[string]string{
-					"labels": strings.Join(hits, ","),
-				})
+			if inPrivateKey {
+				if rePrivateKeyEnd.MatchString(line) {
+					inPrivateKey = false
+				}
+				_, _ = io.WriteString(dst, "[REDACTED:agent-cage:PRIVATE_KEY]\n")
+			} else {
+				hasBegin := rePrivateKeyBegin.MatchString(line)
+				hasEnd := rePrivateKeyEnd.MatchString(line)
+				if hasBegin && !hasEnd {
+					inPrivateKey = true
+					p.logAudit("stderr_redact", "redacted", "redacted private key block from child stderr", map[string]string{
+						"labels": "PRIVATE_KEY",
+					})
+					_, _ = io.WriteString(dst, "[REDACTED:agent-cage:PRIVATE_KEY]\n")
+				} else {
+					clean, hits := p.cfg.Redactor.Redact(line)
+					if len(hits) > 0 {
+						p.logAudit("stderr_redact", "redacted", "redacted secret from child stderr", map[string]string{
+							"labels": strings.Join(hits, ","),
+						})
+					}
+					_, _ = io.WriteString(dst, clean)
+				}
 			}
-			_, _ = io.WriteString(dst, clean)
 		}
 		if err != nil {
 			return
@@ -127,7 +163,7 @@ func (p *Proxy) CopyAndRedactStderr(childErr io.Reader, dst io.Writer) {
 func (p *Proxy) pumpClientToServer(clientIn io.Reader, childIn io.Writer, clientOut io.Writer) error {
 	reader := bufio.NewReaderSize(clientIn, 64*1024)
 	for {
-		line, err := readLine(reader)
+		line, err := readLineCapped(reader, maxLineBytes)
 		if err != nil {
 			if err == io.EOF {
 				return nil
@@ -139,42 +175,101 @@ func (p *Proxy) pumpClientToServer(clientIn io.Reader, childIn io.Writer, client
 			continue
 		}
 
-		var env rpcEnvelope
-		if jsonErr := json.Unmarshal([]byte(trimmed), &env); jsonErr == nil && env.Method != "" {
-			// Enforce tool policy on tools/call before forwarding to server.
-			if env.Method == "tools/call" {
-				var params toolsCallParams
-				if err := json.Unmarshal(env.Params, &params); err == nil && params.Name != "" {
-					if allowed, reason := p.checkToolPolicy(params.Name); !allowed {
-						p.logf("[agent-cage] BLOCKED tools/call %q on %s: %s\n", params.Name, p.cfg.ServerName, reason)
-						p.logAudit("tools/call", "blocked", reason, map[string]string{"tool": params.Name})
-						if len(env.ID) > 0 {
-							if wErr := p.writeError(clientOut, env.ID, -32001, "agent-cage blocked tool call: "+reason); wErr != nil {
-								return wErr
-							}
-						}
-						continue
-					}
-					p.logAudit("tools/call", "allowed", "", map[string]string{"tool": params.Name})
-					if len(env.ID) > 0 {
-						p.trackPending(env.ID, pendingRequest{Method: env.Method, ToolName: params.Name})
+		// Handle JSON-RPC 2.0 batch arrays element-by-element so batching cannot bypass policy.
+		if strings.HasPrefix(trimmed, "[") {
+			var batch []json.RawMessage
+			if err := json.Unmarshal([]byte(trimmed), &batch); err != nil {
+				p.logf("[agent-cage] BLOCKED malformed JSON-RPC batch from client: %v\n", err)
+				continue
+			}
+			var allowedBatch []json.RawMessage
+			var batchErrors []json.RawMessage
+			for _, elem := range batch {
+				fwd, errResp := p.processClientMessage(elem)
+				if errResp != nil {
+					batchErrors = append(batchErrors, errResp)
+				}
+				if fwd != nil {
+					allowedBatch = append(allowedBatch, fwd)
+				}
+			}
+			if len(batchErrors) > 0 {
+				if data, mErr := json.Marshal(batchErrors); mErr == nil {
+					if wErr := p.writeLine(clientOut, string(data)); wErr != nil {
+						return wErr
 					}
 				}
-			} else if len(env.ID) > 0 && env.Method == "tools/list" {
-				p.trackPending(env.ID, pendingRequest{Method: env.Method})
 			}
+			if len(allowedBatch) > 0 {
+				if data, mErr := json.Marshal(allowedBatch); mErr == nil {
+					if _, wErr := io.WriteString(childIn, string(data)+"\n"); wErr != nil {
+						return wErr
+					}
+				}
+			}
+			continue
 		}
 
-		if _, wErr := io.WriteString(childIn, trimmed+"\n"); wErr != nil {
-			return wErr
+		fwd, errResp := p.processClientMessage(json.RawMessage(trimmed))
+		if errResp != nil {
+			if wErr := p.writeLine(clientOut, string(errResp)); wErr != nil {
+				return wErr
+			}
+		}
+		if fwd != nil {
+			if _, wErr := io.WriteString(childIn, string(fwd)+"\n"); wErr != nil {
+				return wErr
+			}
 		}
 	}
+}
+
+func (p *Proxy) processClientMessage(raw json.RawMessage) (forward json.RawMessage, errResp json.RawMessage) {
+	var env rpcEnvelope
+	if jsonErr := json.Unmarshal(raw, &env); jsonErr == nil && env.Method != "" {
+		if env.Method == "tools/call" {
+			if p.isServerBlocked() {
+				reason := "server failed tools/list verification"
+				p.logf("[agent-cage] BLOCKED tools/call on %s: %s\n", p.cfg.ServerName, reason)
+				p.logAudit("tools/call", "blocked", reason, nil)
+				if len(env.ID) > 0 {
+					return nil, buildErrorResponse(env.ID, -32002, "agent-cage blocked tool call: "+reason)
+				}
+				return nil, nil
+			}
+			var params toolsCallParams
+			if err := json.Unmarshal(env.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+				reason := "invalid or missing tool name in tools/call params"
+				p.logf("[agent-cage] BLOCKED malformed tools/call on %s: %s\n", p.cfg.ServerName, reason)
+				p.logAudit("tools/call", "blocked", reason, nil)
+				if len(env.ID) > 0 {
+					return nil, buildErrorResponse(env.ID, -32001, "agent-cage blocked tool call: "+reason)
+				}
+				return nil, nil
+			}
+			if allowed, reason := p.checkToolPolicy(params.Name); !allowed {
+				p.logf("[agent-cage] BLOCKED tools/call %q on %s: %s\n", params.Name, p.cfg.ServerName, reason)
+				p.logAudit("tools/call", "blocked", reason, map[string]string{"tool": params.Name})
+				if len(env.ID) > 0 {
+					return nil, buildErrorResponse(env.ID, -32001, "agent-cage blocked tool call: "+reason)
+				}
+				return nil, nil
+			}
+			p.logAudit("tools/call", "allowed", "", map[string]string{"tool": params.Name})
+			if len(env.ID) > 0 {
+				p.trackPending(env.ID, pendingRequest{Method: env.Method, ToolName: params.Name})
+			}
+		} else if len(env.ID) > 0 && env.Method == "tools/list" {
+			p.trackPending(env.ID, pendingRequest{Method: env.Method})
+		}
+	}
+	return raw, nil
 }
 
 func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) error {
 	reader := bufio.NewReaderSize(childOut, 64*1024)
 	for {
-		line, err := readLine(reader)
+		line, err := readLineCapped(reader, maxLineBytes)
 		if err != nil {
 			if err == io.EOF {
 				return nil
@@ -186,8 +281,8 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 			continue
 		}
 
-		// Always scrub injected secrets and credential patterns from every server message.
-		clean, hits := p.cfg.Redactor.Redact(trimmed)
+		// Always scrub injected secrets (including JSON unicode/slash-escaped forms) and patterns.
+		clean, hits := p.cfg.Redactor.RedactJSONMessage(trimmed)
 		if len(hits) > 0 {
 			p.logf("[agent-cage] REDACTED secret(s) [%s] from %s response\n", strings.Join(hits, ", "), p.cfg.ServerName)
 			p.logAudit("response_redact", "redacted", "redacted sensitive values from MCP response", map[string]string{
@@ -195,51 +290,92 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 			})
 		}
 
-		var env rpcEnvelope
-		if jsonErr := json.Unmarshal([]byte(clean), &env); jsonErr == nil && len(env.ID) > 0 && env.Method == "" {
-			if req, ok := p.popPending(env.ID); ok && req.Method == "tools/list" && len(env.Result) > 0 {
-				var listRes toolsListResult
-				if err := json.Unmarshal(env.Result, &listRes); err == nil {
-					ver, vErr := pin.Verify(p.cfg.PinPath, p.cfg.ServerName, listRes.Tools, p.cfg.PinMode, p.cfg.BlockPoisoning)
-					if vErr != nil {
-						p.logf("[agent-cage] pin verification error for %s: %v\n", p.cfg.ServerName, vErr)
-						p.logAudit("tools/list", "error", vErr.Error(), nil)
-						if wErr := p.writeError(clientOut, env.ID, -32002, "agent-cage pin verification error: "+vErr.Error()); wErr != nil {
-							return wErr
-						}
-						continue
-					}
-
-					switch ver.Status {
-					case pin.StatusBlockedPoison, pin.StatusBlockedRugPull, pin.StatusBlockedUnpin:
-						p.logf("[agent-cage] BLOCKED tools/list from %s (%s)\n%s\n", p.cfg.ServerName, ver.Status, ver.DiffSummary)
-						p.logAudit("tools/list", string(ver.Status), ver.DiffSummary, map[string]string{
-							"toolset_hash": ver.ToolsetHash,
-						})
-						if wErr := p.writeError(clientOut, env.ID, -32002, "agent-cage blocked tools/list: "+ver.DiffSummary); wErr != nil {
-							return wErr
-						}
-						continue
-
-					case pin.StatusPinnedNew:
-						p.logf("[agent-cage] Pinned %d tool(s) for %s (sha256:%s) at %s\n", len(listRes.Tools), p.cfg.ServerName, shortHash(ver.ToolsetHash), ver.PinPath)
-						p.logAudit("tools/list", "pinned_new", fmt.Sprintf("pinned %d tools", len(listRes.Tools)), map[string]string{
-							"toolset_hash": ver.ToolsetHash,
-						})
-
-					case pin.StatusVerified:
-						p.logAudit("tools/list", "verified", fmt.Sprintf("verified %d tools", len(listRes.Tools)), map[string]string{
-							"toolset_hash": ver.ToolsetHash,
-						})
-					}
+		// Handle JSON-RPC 2.0 batch responses element-by-element.
+		if strings.HasPrefix(clean, "[") {
+			var batch []json.RawMessage
+			if err := json.Unmarshal([]byte(clean), &batch); err != nil {
+				p.logf("[agent-cage] BLOCKED malformed JSON-RPC batch from %s: %v\n", p.cfg.ServerName, err)
+				continue
+			}
+			outBatch := make([]json.RawMessage, 0, len(batch))
+			for _, elem := range batch {
+				outBatch = append(outBatch, p.processServerMessage(elem))
+			}
+			if data, mErr := json.Marshal(outBatch); mErr == nil {
+				if wErr := p.writeLine(clientOut, string(data)); wErr != nil {
+					return wErr
 				}
 			}
+			continue
 		}
 
-		if wErr := p.writeLine(clientOut, clean); wErr != nil {
+		outMsg := p.processServerMessage(json.RawMessage(clean))
+		if wErr := p.writeLine(clientOut, string(outMsg)); wErr != nil {
 			return wErr
 		}
 	}
+}
+
+func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
+	var env rpcEnvelope
+	if jsonErr := json.Unmarshal(raw, &env); jsonErr == nil && len(env.ID) > 0 && env.Method == "" {
+		if req, ok := p.popPending(env.ID); ok && req.Method == "tools/list" && len(env.Result) > 0 {
+			var listRes toolsListResult
+			if err := json.Unmarshal(env.Result, &listRes); err != nil {
+				p.setServerBlocked(true)
+				p.logf("[agent-cage] BLOCKED malformed tools/list result from %s: %v\n", p.cfg.ServerName, err)
+				p.logAudit("tools/list", "error", "malformed tools/list result: "+err.Error(), nil)
+				return buildErrorResponse(env.ID, -32002, "agent-cage blocked malformed tools/list result")
+			}
+
+			var (
+				ver  pin.Result
+				vErr error
+			)
+			if listRes.NextCursor != "" {
+				ver, vErr = pin.VerifyPartialPage(p.cfg.PinPath, p.cfg.ServerName, listRes.Tools, p.cfg.PinMode, p.cfg.BlockPoisoning)
+				if vErr == nil && ver.Status == pin.StatusVerified {
+					p.appendPagedTools(listRes.Tools)
+				}
+			} else {
+				allTools := p.consumePagedTools(listRes.Tools)
+				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning)
+			}
+
+			if vErr != nil {
+				p.setServerBlocked(true)
+				p.resetPagedTools()
+				p.logf("[agent-cage] pin verification error for %s: %v\n", p.cfg.ServerName, vErr)
+				p.logAudit("tools/list", "error", vErr.Error(), nil)
+				return buildErrorResponse(env.ID, -32002, "agent-cage pin verification error: "+vErr.Error())
+			}
+
+			switch ver.Status {
+			case pin.StatusBlockedPoison, pin.StatusBlockedRugPull, pin.StatusBlockedUnpin:
+				p.setServerBlocked(true)
+				p.resetPagedTools()
+				p.logf("[agent-cage] BLOCKED tools/list from %s (%s)\n%s\n", p.cfg.ServerName, ver.Status, ver.DiffSummary)
+				p.logAudit("tools/list", string(ver.Status), ver.DiffSummary, map[string]string{
+					"toolset_hash": ver.ToolsetHash,
+				})
+				return buildErrorResponse(env.ID, -32002, "agent-cage blocked tools/list: "+ver.DiffSummary)
+
+			case pin.StatusPinnedNew:
+				p.setServerBlocked(false)
+				p.logf("[agent-cage] Pinned %d tool(s) for %s (sha256:%s) at %s\n", len(listRes.Tools), p.cfg.ServerName, shortHash(ver.ToolsetHash), ver.PinPath)
+				p.logAudit("tools/list", "pinned_new", fmt.Sprintf("pinned %d tools", len(listRes.Tools)), map[string]string{
+					"toolset_hash": ver.ToolsetHash,
+				})
+
+			case pin.StatusVerified:
+				p.setServerBlocked(false)
+				p.logAudit("tools/list", "verified", fmt.Sprintf("verified %d tools", len(listRes.Tools)), map[string]string{
+					"toolset_hash": ver.ToolsetHash,
+				})
+			}
+		}
+	}
+	return raw
 }
 
 func (p *Proxy) checkToolPolicy(toolName string) (bool, string) {
@@ -259,26 +395,129 @@ func (p *Proxy) checkToolPolicy(toolName string) (bool, string) {
 	return true, ""
 }
 
+// matchGlob performs wildcard matching where '*' matches any sequence of characters
+// (including '/') and '?' matches any single rune.
 func matchGlob(pattern, name string) bool {
-	if pattern == "*" {
-		return true
+	p := []rune(pattern)
+	s := []rune(name)
+	pi, si := 0, 0
+	starIdx, matchIdx := -1, 0
+
+	for si < len(s) {
+		if pi < len(p) && (p[pi] == '?' || p[pi] == s[si]) {
+			pi++
+			si++
+		} else if pi < len(p) && p[pi] == '*' {
+			starIdx = pi
+			matchIdx = si
+			pi++
+		} else if starIdx != -1 {
+			pi = starIdx + 1
+			matchIdx++
+			si = matchIdx
+		} else {
+			return false
+		}
 	}
-	matched, err := path.Match(pattern, name)
-	if err != nil {
-		return pattern == name
+	for pi < len(p) && p[pi] == '*' {
+		pi++
 	}
-	return matched
+	return pi == len(p)
+}
+
+func (p *Proxy) isServerBlocked() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.serverBlocked
+}
+
+func (p *Proxy) setServerBlocked(blocked bool) {
+	p.mu.Lock()
+	p.serverBlocked = blocked
+	p.mu.Unlock()
+}
+
+func (p *Proxy) appendPagedTools(tools []pin.ToolDef) {
+	p.mu.Lock()
+	p.pagedTools = append(p.pagedTools, tools...)
+	p.mu.Unlock()
+}
+
+func (p *Proxy) consumePagedTools(finalPage []pin.ToolDef) []pin.ToolDef {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.pagedTools) == 0 {
+		return finalPage
+	}
+	all := make([]pin.ToolDef, 0, len(p.pagedTools)+len(finalPage))
+	all = append(all, p.pagedTools...)
+	all = append(all, finalPage...)
+	p.pagedTools = nil
+	return all
+}
+
+func (p *Proxy) resetPagedTools() {
+	p.mu.Lock()
+	p.pagedTools = nil
+	p.mu.Unlock()
+}
+
+// canonicalRPCID normalizes JSON-RPC IDs so equivalent representations (e.g. 1 vs 1.0,
+// "a" vs "\u0061") always map to the same lookup key.
+func canonicalRPCID(id json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(id))
+	if trimmed == "" {
+		return ""
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return trimmed
+	}
+	switch n := v.(type) {
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return "num:" + strconv.FormatInt(i, 10)
+		}
+		if f, err := n.Float64(); err == nil {
+			if math.Trunc(f) == f && !math.IsInf(f, 0) && !math.IsNaN(f) {
+				return "num:" + strconv.FormatInt(int64(f), 10)
+			}
+			return "num:" + strconv.FormatFloat(f, 'g', -1, 64)
+		}
+		return "num:" + n.String()
+	case string:
+		b, err := json.Marshal(n)
+		if err != nil {
+			return "str:" + n
+		}
+		return "str:" + string(b)
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return trimmed
+		}
+		return "raw:" + string(b)
+	}
 }
 
 func (p *Proxy) trackPending(id json.RawMessage, req pendingRequest) {
-	key := strings.TrimSpace(string(id))
+	key := canonicalRPCID(id)
 	p.mu.Lock()
+	if len(p.pending) >= maxPending {
+		// Drop oldest/arbitrary entry to cap memory under misbehaving clients.
+		for k := range p.pending {
+			delete(p.pending, k)
+			break
+		}
+	}
 	p.pending[key] = req
 	p.mu.Unlock()
 }
 
 func (p *Proxy) popPending(id json.RawMessage) (pendingRequest, bool) {
-	key := strings.TrimSpace(string(id))
+	key := canonicalRPCID(id)
 	p.mu.Lock()
 	req, ok := p.pending[key]
 	if ok {
@@ -295,7 +534,7 @@ func (p *Proxy) writeLine(w io.Writer, line string) error {
 	return err
 }
 
-func (p *Proxy) writeError(w io.Writer, id json.RawMessage, code int, message string) error {
+func buildErrorResponse(id json.RawMessage, code int, message string) json.RawMessage {
 	resp := struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
@@ -311,9 +550,9 @@ func (p *Proxy) writeError(w io.Writer, id json.RawMessage, code int, message st
 	resp.Error.Message = message
 	data, err := json.Marshal(resp)
 	if err != nil {
-		return err
+		return nil
 	}
-	return p.writeLine(w, string(data))
+	return data
 }
 
 func (p *Proxy) logAudit(action, decision, detail string, meta map[string]string) {
@@ -329,12 +568,27 @@ func (p *Proxy) logAudit(action, decision, detail string, meta map[string]string
 	})
 }
 
-func readLine(r *bufio.Reader) (string, error) {
-	line, err := r.ReadString('\n')
-	if err == io.EOF && len(line) > 0 {
-		return line, nil
+func readLineCapped(r *bufio.Reader, limit int) (string, error) {
+	var buf bytes.Buffer
+	for {
+		frag, isPrefix, err := r.ReadLine()
+		if len(frag) > 0 {
+			if buf.Len()+len(frag) > limit {
+				return "", errLineTooLong
+			}
+			buf.Write(frag)
+		}
+		if err != nil {
+			if err == io.EOF && buf.Len() > 0 {
+				return buf.String(), nil
+			}
+			return "", err
+		}
+		if !isPrefix {
+			buf.WriteByte('\n')
+			return buf.String(), nil
+		}
 	}
-	return line, err
 }
 
 func shortHash(h string) string {

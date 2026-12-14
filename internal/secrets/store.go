@@ -60,6 +60,9 @@ func validateName(name string) error {
 	if name == "" {
 		return errors.New("secret name must not be empty")
 	}
+	if strings.HasPrefix(name, "-") {
+		return fmt.Errorf("invalid secret name %q: must not start with '-'", name)
+	}
 	for _, r := range name {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			continue

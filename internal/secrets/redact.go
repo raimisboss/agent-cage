@@ -1,7 +1,10 @@
 package secrets
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"regexp"
 	"sort"
@@ -43,35 +46,47 @@ type Redactor struct {
 // NewRedactor builds a Redactor for a map of envVarName -> secretValue.
 func NewRedactor(injected map[string]string) *Redactor {
 	var variants []secretVariant
+	addVariant := func(label, variant, needle string, minLen int) {
+		if len(needle) < minLen {
+			return
+		}
+		variants = append(variants, secretVariant{
+			label:   label,
+			variant: variant,
+			needle:  needle,
+		})
+	}
 	for label, val := range injected {
 		if len(val) < 6 {
 			continue
 		}
-		variants = append(variants, secretVariant{
-			label:   label,
-			variant: "raw",
-			needle:  val,
-		})
-		if b64 := base64.StdEncoding.EncodeToString([]byte(val)); len(b64) >= 8 && b64 != val {
-			variants = append(variants, secretVariant{
-				label:   label,
-				variant: "base64",
-				needle:  b64,
-			})
+		seenNeedles := map[string]bool{val: true}
+		addUnique := func(variant, needle string, minLen int) {
+			if seenNeedles[needle] || len(needle) < minLen {
+				return
+			}
+			seenNeedles[needle] = true
+			addVariant(label, variant, needle, minLen)
 		}
-		if rawB64 := base64.RawStdEncoding.EncodeToString([]byte(val)); len(rawB64) >= 8 && rawB64 != val {
-			variants = append(variants, secretVariant{
-				label:   label,
-				variant: "base64",
-				needle:  rawB64,
-			})
+
+		addVariant(label, "raw", val, 6)
+		addUnique("base64", base64.StdEncoding.EncodeToString([]byte(val)), 8)
+		addUnique("base64", base64.RawStdEncoding.EncodeToString([]byte(val)), 8)
+		addUnique("base64url", base64.URLEncoding.EncodeToString([]byte(val)), 8)
+		addUnique("base64url", base64.RawURLEncoding.EncodeToString([]byte(val)), 8)
+		addUnique("urlencoded", url.QueryEscape(val), 8)
+		addUnique("urlencoded", url.PathEscape(val), 8)
+		hexLower := hex.EncodeToString([]byte(val))
+		addUnique("hex", hexLower, 12)
+		addUnique("hex", strings.ToUpper(hexLower), 12)
+		if jEsc := jsonEscapeInner(val, true); jEsc != "" {
+			addUnique("json", jEsc, 6)
 		}
-		if escaped := url.QueryEscape(val); escaped != val && len(escaped) >= 8 {
-			variants = append(variants, secretVariant{
-				label:   label,
-				variant: "urlencoded",
-				needle:  escaped,
-			})
+		if jEscNoHTML := jsonEscapeInner(val, false); jEscNoHTML != "" {
+			addUnique("json", jEscNoHTML, 6)
+			if strings.Contains(jEscNoHTML, "/") {
+				addUnique("json", strings.ReplaceAll(jEscNoHTML, "/", `\/`), 6)
+			}
 		}
 	}
 	// Replace longer matches first so raw tokens take precedence over substrings.
@@ -86,6 +101,20 @@ func NewRedactor(injected map[string]string) *Redactor {
 		variants: variants,
 		patterns: builtinPatterns,
 	}
+}
+
+func jsonEscapeInner(s string, escapeHTML bool) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(escapeHTML)
+	if err := enc.Encode(s); err != nil {
+		return ""
+	}
+	out := strings.TrimSpace(buf.String())
+	if len(out) >= 2 && out[0] == '"' && out[len(out)-1] == '"' {
+		return out[1 : len(out)-1]
+	}
+	return ""
 }
 
 // Redact replaces any matched secrets with [REDACTED:agent-cage:<LABEL>] and returns
@@ -126,4 +155,73 @@ func (r *Redactor) Redact(input string) (string, []string) {
 	}
 	sort.Strings(hits)
 	return out, hits
+}
+
+// RedactJSONMessage decodes a JSON wire message, redacts all decoded string values and
+// map keys (defeating JSON unicode/slash escape obfuscation like \u0067hp_...), and
+// re-marshals when any secret was found. Falls back to wire-level Redact for non-JSON.
+func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
+	if r == nil || raw == "" {
+		return raw, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return r.Redact(raw)
+	}
+
+	hitSet := map[string]struct{}{}
+	changed := false
+	cleaned := r.redactValue(doc, hitSet, &changed)
+	if !changed {
+		return raw, nil
+	}
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(cleaned); err != nil {
+		return r.Redact(raw)
+	}
+	hits := make([]string, 0, len(hitSet))
+	for h := range hitSet {
+		hits = append(hits, h)
+	}
+	sort.Strings(hits)
+	return strings.TrimRight(buf.String(), "\n"), hits
+}
+
+func (r *Redactor) redactValue(v any, hitSet map[string]struct{}, changed *bool) any {
+	switch val := v.(type) {
+	case string:
+		out, hits := r.Redact(val)
+		if len(hits) > 0 {
+			*changed = true
+			for _, h := range hits {
+				hitSet[h] = struct{}{}
+			}
+		}
+		return out
+	case []any:
+		for i, item := range val {
+			val[i] = r.redactValue(item, hitSet, changed)
+		}
+		return val
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			ck, khits := r.Redact(k)
+			if len(khits) > 0 {
+				*changed = true
+				for _, h := range khits {
+					hitSet[h] = struct{}{}
+				}
+			}
+			out[ck] = r.redactValue(elem, hitSet, changed)
+		}
+		return out
+	default:
+		return v
+	}
 }
