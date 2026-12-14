@@ -11,19 +11,49 @@ Instead of watching developers and uploading prompts to a cloud dashboard, `agen
 - **5-second local config auditor:** Run `agent-cage audit` to scan Claude Code, Cursor, Codex, VS Code and Antigravity configs plus repository ignore files for plaintext keys, unwrapped MCP servers and exposed `.env` files.
 - **Zero telemetry, zero external dependencies:** Pure Go standard library, single static binary, 100% local execution.
 
+## Install
+
+```bash
+# Install with Go 1.24+
+go install github.com/raimisboss/agent-cage/cmd/agent-cage@latest
+
+# Or download a prebuilt static binary (macOS arm64/amd64, Linux amd64/arm64)
+# https://github.com/raimisboss/agent-cage/releases/latest
+```
+
 ## Quick start
 
 ```bash
-# Build
-go build -o bin/agent-cage ./cmd/agent-cage
+# 1. Audit your current AI coding setup in 5 seconds
+agent-cage audit
 
-# 1. Audit your current AI coding setup
-./bin/agent-cage audit
+# 2. Store a token in your OS keychain (no-echo prompt; never in mcp.json)
+agent-cage secret set github-pat
 
-# 2. Store a token in your OS keychain (never in mcp.json)
-./bin/agent-cage secret set github-pat
+# 3. Run a coding CLI in a secret-blind workspace (macOS kernel egress locked to local proxy)
+agent-cage run \
+  --workspace . \
+  --no-net \
+  --proxy-secret GITHUB_TOKEN=github-pat@api.github.com \
+  --allow-host registry.npmjs.org \
+  -- claude
+```
 
-# 3. Wrap an MCP server in your client config (.cursor/mcp.json, ~/.claude.json, etc.)
+## What a blocked leak looks like
+
+```text
+$ agent-cage audit
+agent-cage audit (5 config file(s) scanned)
+[HIGH] ~/.codex/config.toml [server: node_repl]
+  Issue: local STDIO MCP server (node_repl) runs unsandboxed with full host user permissions and unpinned tool schemas
+
+$ agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com -- <agent>
+# Inside the sandboxed agent:
+#   $GITHUB_TOKEN               -> cage_tok_9a3f... (opaque placeholder, never the real key)
+#   cat .env / ls ~/.ssh        -> PermissionError (blocked by OS sandbox)
+#   connect 1.1.1.1:443         -> OSError (direct egress blocked by Seatbelt --no-net)
+#   curl https://evil.test      -> [agent-cage] credproxy BLOCKED CONNECT to unlisted host evil.test (403)
+#   curl https://api.github.com -> real token substituted in HTTPS headers only; echoed secrets scrubbed
 ```
 
 Example MCP config entry:
@@ -70,3 +100,8 @@ Example MCP config entry:
 go test -v -race ./...
 go vet ./...
 ```
+
+## Licence & Commercial Support
+
+- **Core CLI (`v0.1`–`v0.2`):** Open-source under the [MIT License](LICENSE).
+- **Team Governance & Rollout:** For declarative team policies, compliance attestations, or a fixed-fee AI workflow & data-boundary audit, see [raimisboss.com/agent-cage](https://raimisboss.com/agent-cage/).
