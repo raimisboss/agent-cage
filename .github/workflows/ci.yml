@@ -44,3 +44,15 @@ jobs:
 
       - name: Build binary
         run: go build -o bin/agent-cage ./cmd/agent-cage
+
+      - name: Smoke test synthetic fixture
+        run: |
+          mkdir -p /tmp/cage-fixture
+          printf 'hello from workspace\n' > /tmp/cage-fixture/README.txt
+          printf 'SECRET_DEMO=synthetic_fixture_only\n' > /tmp/cage-fixture/.env
+          ./bin/agent-cage version
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            ./bin/agent-cage run --workspace /tmp/cage-fixture --no-net -- /bin/sh -c 'cat README.txt; test ! -s .env && echo "env-masked-empty"; curl -sS --max-time 2 https://1.1.1.1 2>&1 || true'
+          else
+            ./bin/agent-cage run --workspace /tmp/cage-fixture --no-net -- /bin/sh -c 'cat README.txt; cat .env 2>&1 || true'
+          fi
