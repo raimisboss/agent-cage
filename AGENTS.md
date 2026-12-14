@@ -1,0 +1,35 @@
+# agent-cage
+
+Local-first, zero-surveillance security boundary for AI coding agents and Model Context Protocol (MCP) servers.
+
+## Purpose & Architecture
+
+- **Zero external Go dependencies:** Uses only the Go standard library so the binary builds fast, runs with near-zero startup latency and introduces no third-party supply-chain risk.
+- **Native OS sandboxing (`internal/sandbox`):** Wraps MCP servers in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`) with default-deny access to sensitive credential paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, etc.) and clean environment scrubbing.
+- **Keychain secret injection & response scrubbing (`internal/secrets`):** Loads runtime secrets from macOS Keychain (`security`) or Linux libsecret (`secret-tool`), injects them only into the wrapped child process and automatically redacts injected secrets (plus common credential patterns) from stdout/stderr before the LLM or coding client sees them.
+- **MCP JSON-RPC firewall & rug-pull pinning (`internal/mcp`, `internal/pin`):** Intercepts `tools/list` and `tools/call` over `STDIO`, computes canonical SHA-256 hashes of tool schemas, blocks silent tool-description mutations ("rug pulls") with a readable diff, detects tool-poisoning payloads and enforces `--allow-tool` / `--deny-tool` rules.
+- **Local config auditor (`internal/auditcfg`):** Scans local AI coding client configs (Claude Code, Cursor, Codex, VS Code, Antigravity) and repository ignore files for plaintext secrets, unwrapped MCP servers and exposed `.env` files.
+- **Local audit log (`internal/auditlog`):** Writes structured local JSONL events with zero telemetry and never logs raw secret values.
+
+## Project Layout
+
+- `cmd/agent-cage/main.go` – CLI entrypoint (`wrap`, `audit`, `pin`, `secret`, `version`)
+- `internal/sandbox/` – macOS Seatbelt and Linux `bubblewrap` process isolation + environment scrubber
+- `internal/secrets/` – OS keychain secret store adapter and streaming secret redactor
+- `internal/pin/` – Canonical SHA-256 MCP tool-schema pinning, diffing and poisoning heuristics
+- `internal/mcp/` – Transparent JSON-RPC 2.0 `STDIO` MCP proxy enforcing pins, tool policy and output redaction
+- `internal/auditcfg/` – Local AI coding agent config and ignore-file security auditor
+- `internal/auditlog/` – Local-only JSONL audit event writer (zero telemetry)
+
+## Commands
+
+- **Run tests:** `go test -v -race ./...`
+- **Build binary:** `go build -o bin/agent-cage ./cmd/agent-cage`
+- **Install locally:** `go install ./cmd/agent-cage`
+- **Verify formatting & vet:** `gofmt -l . && go vet ./...`
+
+## Guidelines
+
+- Never add network telemetry, analytics or cloud phone-home behaviour.
+- Never log raw secret values to stdout, stderr or the audit log.
+- Preserve deterministic, verifiable security boundaries; clearly document OS sandbox guarantees and limitations.
