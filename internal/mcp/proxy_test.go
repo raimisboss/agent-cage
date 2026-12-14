@@ -219,3 +219,14 @@ func TestCopyAndRedactStderrScrubsMultilinePrivateKey(t *testing.T) {
 		t.Fatalf("normal stderr lines should be preserved:\n%s", out)
 	}
 }
+
+func TestSanitizeTerminalStripsANSIAndControlChars(t *testing.T) {
+	dirty := "tool \x1b[31mRED\x1b[0m \x1b]0;evil-title\x07ok\n"
+	clean := sanitizeTerminal(dirty)
+	if strings.Contains(clean, "\x1b") || strings.Contains(clean, "\x07") {
+		t.Fatalf("ANSI/control chars leaked: %q", clean)
+	}
+	if clean != "tool RED ok\n" {
+		t.Fatalf("unexpected sanitized string: %q", clean)
+	}
+}

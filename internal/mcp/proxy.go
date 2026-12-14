@@ -26,6 +26,7 @@ const (
 var (
 	rePrivateKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`)
 	rePrivateKeyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reANSI            = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)`)
 	errLineTooLong    = errors.New("line exceeds maximum allowed size")
 )
 
@@ -75,6 +76,7 @@ type Proxy struct {
 	pending       map[string]pendingRequest
 	serverBlocked bool
 	pagedTools    []pin.ToolDef
+	auditWarned   bool
 	writeMu       sync.Mutex
 	logMu         sync.Mutex
 }
@@ -82,7 +84,23 @@ type Proxy struct {
 func (p *Proxy) logf(format string, args ...any) {
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
-	_, _ = fmt.Fprintf(p.cfg.LogWriter, format, args...)
+	msg := sanitizeTerminal(fmt.Sprintf(format, args...))
+	_, _ = io.WriteString(p.cfg.LogWriter, msg)
+}
+
+// sanitizeTerminal strips ANSI escape sequences and non-printable control characters
+// (except newline and tab) so untrusted MCP server strings cannot inject terminal codes.
+func sanitizeTerminal(s string) string {
+	s = reANSI.ReplaceAllString(s, "")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\n' || c == '\t' || c >= 0x20 && c != 0x7f {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
 }
 
 // NewProxy constructs an MCP STDIO security proxy.
@@ -96,29 +114,36 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 	}
 }
 
-// Run bridges clientIn/clientOut with childIn/childOut until either side closes.
+// Run bridges clientIn/clientOut with childIn/childOut until the server stream closes
+// (or both streams close). Returning when childOut closes prevents hanging if the child
+// exits while clientIn is still open.
 func (p *Proxy) Run(clientIn io.Reader, clientOut io.Writer, childIn io.WriteCloser, childOut io.Reader) error {
-	errCh := make(chan error, 2)
+	clientErrCh := make(chan error, 1)
+	serverErrCh := make(chan error, 1)
 
 	// Client -> Server
 	go func() {
 		err := p.pumpClientToServer(clientIn, childIn, clientOut)
 		_ = childIn.Close()
-		errCh <- err
+		clientErrCh <- err
 	}()
 
 	// Server -> Client
 	go func() {
-		err := p.pumpServerToClient(childOut, clientOut)
-		errCh <- err
+		serverErrCh <- p.pumpServerToClient(childOut, clientOut)
 	}()
 
-	firstErr := <-errCh
-	secondErr := <-errCh
-	if firstErr != nil {
-		return firstErr
+	select {
+	case sErr := <-serverErrCh:
+		_ = childIn.Close()
+		return sErr
+	case cErr := <-clientErrCh:
+		sErr := <-serverErrCh
+		if cErr != nil {
+			return cErr
+		}
+		return sErr
 	}
-	return secondErr
 }
 
 // CopyAndRedactStderr streams the child server's stderr through the secret redactor
@@ -559,13 +584,21 @@ func (p *Proxy) logAudit(action, decision, detail string, meta map[string]string
 	if p.cfg.Audit == nil {
 		return
 	}
-	_ = p.cfg.Audit.Log(auditlog.Event{
+	if err := p.cfg.Audit.Log(auditlog.Event{
 		Server:   p.cfg.ServerName,
 		Action:   action,
 		Decision: decision,
 		Detail:   detail,
 		Metadata: meta,
-	})
+	}); err != nil {
+		p.mu.Lock()
+		already := p.auditWarned
+		p.auditWarned = true
+		p.mu.Unlock()
+		if !already {
+			p.logf("[agent-cage] WARNING: failed to write audit log: %v\n", err)
+		}
+	}
 }
 
 func readLineCapped(r *bufio.Reader, limit int) (string, error) {

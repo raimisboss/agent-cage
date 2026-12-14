@@ -123,8 +123,14 @@ func DefaultDir() string {
 }
 
 // PinPathFor returns the pin JSON file path for a server inside pinDir.
+// If serverName contains characters that are sanitized, a short hash suffix is appended
+// to prevent collisions (e.g. "my.srv" vs "my_srv").
 func PinPathFor(pinDir, serverName string) string {
 	safe := sanitizeServerName(serverName)
+	if serverName != "" && safe != serverName {
+		sum := sha256.Sum256([]byte(serverName))
+		safe = safe + "-" + hex.EncodeToString(sum[:4])
+	}
 	return filepath.Join(pinDir, safe+".json")
 }
 

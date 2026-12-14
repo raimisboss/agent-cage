@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -130,7 +132,7 @@ func runWrap(args []string) int {
 
 	serverName := *name
 	if serverName == "" {
-		serverName = filepath.Base(targetCmd)
+		serverName = defaultServerName(targetCmd, targetArgs)
 	}
 
 	resolvedPinPath := *pinFile
@@ -236,6 +238,9 @@ func runWrap(args []string) int {
 	}()
 
 	proxyErr := proxy.Run(os.Stdin, os.Stdout, childIn, childOut)
+	if cmd.Process != nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}
 	<-stderrDone
 	waitErr := cmd.Wait()
 	signal.Stop(sigCh)
@@ -251,6 +256,20 @@ func runWrap(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func defaultServerName(targetCmd string, targetArgs []string) string {
+	base := filepath.Base(targetCmd)
+	if len(targetArgs) == 0 {
+		return base
+	}
+	h := sha256.New()
+	h.Write([]byte(targetCmd))
+	for _, a := range targetArgs {
+		h.Write([]byte{0})
+		h.Write([]byte(a))
+	}
+	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(h.Sum(nil)[:4]))
 }
 
 func runAudit(args []string) int {

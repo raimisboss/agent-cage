@@ -2,6 +2,7 @@ package secrets
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +16,10 @@ import (
 	"time"
 )
 
-const serviceName = "agent-cage"
+const (
+	serviceName    = "agent-cage"
+	b64ValuePrefix = "agent-cage-b64:"
+)
 
 // ErrNotFound is returned when a secret name does not exist in the store.
 var ErrNotFound = errors.New("secret not found")
@@ -89,8 +93,7 @@ func (s *OSStore) Get(name string) (string, error) {
 			return "", fmt.Errorf("macOS keychain lookup failed for %q: %w", name, err)
 		}
 		raw := strings.TrimRight(string(out), "\r\n")
-		// Decode hex-encoded values written with -X if stored as hex by security.
-		if decoded, ok := decodeHexIfTagged(raw); ok {
+		if decoded, ok := decodeStoredValue(raw); ok {
 			return decoded, nil
 		}
 		return raw, nil
@@ -115,9 +118,11 @@ func (s *OSStore) Set(name, value string) error {
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		// Use `security -i` with hex payload (-X) over stdin so the secret never appears
-		// in process arguments and handles newlines/quotes safely.
-		hexVal := hex.EncodeToString([]byte(value))
+		// Encode multi-line or non-printable secrets with an explicit prefix so macOS
+		// `security find-generic-password -w` always returns clean printable ASCII
+		// instead of ambiguous raw hex.
+		payload := encodeStoredValue(value)
+		hexVal := hex.EncodeToString([]byte(payload))
 		script := fmt.Sprintf("add-generic-password -U -s %s -a %s -X %s\n", serviceName, name, hexVal)
 		cmd := exec.Command("/usr/bin/security", "-i")
 		cmd.Stdin = strings.NewReader(script)
@@ -184,10 +189,31 @@ func (s *OSStore) List() ([]SecretMeta, error) {
 	return out, nil
 }
 
-func decodeHexIfTagged(s string) (string, bool) {
-	// macOS `security find-generic-password -w` returns raw UTF-8 when printable,
-	// or hex when non-UTF8 bytes exist. For standard UTF-8 secrets, raw is returned directly.
-	return s, false
+func encodeStoredValue(v string) string {
+	needsEncode := strings.HasPrefix(v, b64ValuePrefix)
+	if !needsEncode {
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x20 || v[i] >= 0x7f {
+				needsEncode = true
+				break
+			}
+		}
+	}
+	if !needsEncode {
+		return v
+	}
+	return b64ValuePrefix + base64.StdEncoding.EncodeToString([]byte(v))
+}
+
+func decodeStoredValue(s string) (string, bool) {
+	if !strings.HasPrefix(s, b64ValuePrefix) {
+		return s, false
+	}
+	dec, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, b64ValuePrefix))
+	if err != nil {
+		return s, false
+	}
+	return string(dec), true
 }
 
 func (s *OSStore) readIndex() (map[string]SecretMeta, error) {

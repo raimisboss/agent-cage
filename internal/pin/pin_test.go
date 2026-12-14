@@ -178,3 +178,11 @@ func TestBuildDiffDoesNotPanicOnShortCorruptedHash(t *testing.T) {
 		t.Fatalf("expected %s, got %s", StatusBlockedRugPull, res.Status)
 	}
 }
+
+func TestPinPathForAvoidsSanitizationCollisions(t *testing.T) {
+	p1 := PinPathFor("/tmp/pins", "my.srv")
+	p2 := PinPathFor("/tmp/pins", "my_srv")
+	if p1 == p2 {
+		t.Fatalf("expected distinct pin paths for my.srv and my_srv, both got %s", p1)
+	}
+}

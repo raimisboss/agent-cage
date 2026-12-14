@@ -67,6 +67,28 @@ func TestValidateNameRejectsLeadingDash(t *testing.T) {
 	}
 }
 
+func TestEncodeDecodeStoredValueRoundTripsMultilineAndPreservesHex(t *testing.T) {
+	// Plain hex API key stays raw (not misdecoded).
+	hexKey := "deadbeef0123456789abcdef"
+	if enc := encodeStoredValue(hexKey); enc != hexKey {
+		t.Fatalf("plain ASCII hex key should not be encoded, got %q", enc)
+	}
+	if _, ok := decodeStoredValue(hexKey); ok {
+		t.Fatalf("plain ASCII hex key should not be decoded")
+	}
+
+	// Multi-line PEM key round-trips cleanly.
+	pem := "-----BEGIN PRIVATE KEY-----\nLINE1\nLINE2\n-----END PRIVATE KEY-----"
+	enc := encodeStoredValue(pem)
+	if !strings.HasPrefix(enc, b64ValuePrefix) {
+		t.Fatalf("expected b64 prefix for multiline secret, got %q", enc)
+	}
+	dec, ok := decodeStoredValue(enc)
+	if !ok || dec != pem {
+		t.Fatalf("round-trip failed: ok=%v dec=%q", ok, dec)
+	}
+}
+
 func TestRedactorIgnoresCleanText(t *testing.T) {
 	r := NewRedactor(map[string]string{"API_KEY": "my-real-secret-token-999"})
 	clean, hits := r.Redact(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
