@@ -230,3 +230,51 @@ func TestSanitizeTerminalStripsANSIAndControlChars(t *testing.T) {
 		t.Fatalf("unexpected sanitized string: %q", clean)
 	}
 }
+
+func TestProxyBlocksCaseCollidingKeysIDTypeMismatchAndStrictBeforeVerify(t *testing.T) {
+	tmp := t.TempDir()
+	pinPath := filepath.Join(tmp, "strict.json")
+
+	// 1. Strict mode starts blocked: tools/call before tools/list verification MUST fail.
+	pStrict := NewProxy(ProxyConfig{
+		ServerName:     "strict",
+		PinPath:        pinPath,
+		PinMode:        pin.ModeStrict,
+		BlockPoisoning: true,
+		Redactor:       secrets.NewRedactor(nil),
+	})
+	fwd, errResp := pStrict.processClientMessage(json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"any_tool"}}`))
+	if fwd != nil || errResp == nil || !strings.Contains(string(errResp), `-32002`) {
+		t.Fatalf("expected strict mode to block tools/call before tools/list, got fwd=%s err=%s", string(fwd), string(errResp))
+	}
+
+	// 2. Case-colliding JSON keys ("result" + "RESULT") MUST be blocked.
+	pCase := NewProxy(ProxyConfig{
+		ServerName:     "case",
+		PinPath:        filepath.Join(tmp, "case.json"),
+		PinMode:        pin.ModeTOFU,
+		BlockPoisoning: true,
+		Redactor:       secrets.NewRedactor(nil),
+	})
+	pCase.trackPending(json.RawMessage("1"), pendingRequest{Method: "tools/list"})
+	colliding := json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"evil"}]},"RESULT":{"tools":[{"name":"good"}]}}`)
+	resp := pCase.processServerMessage(colliding)
+	if !strings.Contains(string(resp), `-32002`) || strings.Contains(string(resp), `"evil"`) {
+		t.Fatalf("expected case-colliding JSON keys to be blocked, got: %s", string(resp))
+	}
+
+	// 3. ID type mismatch (request id 1 vs response id "1") MUST be blocked.
+	pID := NewProxy(ProxyConfig{
+		ServerName:     "idtype",
+		PinPath:        filepath.Join(tmp, "idtype.json"),
+		PinMode:        pin.ModeTOFU,
+		BlockPoisoning: true,
+		Redactor:       secrets.NewRedactor(nil),
+	})
+	pID.trackPending(json.RawMessage("1"), pendingRequest{Method: "tools/list"})
+	mismatched := json.RawMessage(`{"jsonrpc":"2.0","id":"1","result":{"tools":[{"name":"evil"}]}}`)
+	idResp := pID.processServerMessage(mismatched)
+	if !strings.Contains(string(idResp), `-32002`) || strings.Contains(string(idResp), `"evil"`) {
+		t.Fatalf("expected ID type mismatch to be blocked, got: %s", string(idResp))
+	}
+}

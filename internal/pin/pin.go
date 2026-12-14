@@ -149,14 +149,17 @@ func sanitizeServerName(name string) string {
 	return b.String()
 }
 
-// CanonicalJSON normalizes JSON by decoding into generic Go values and re-encoding with sorted map keys.
+// CanonicalJSON normalizes JSON by decoding into generic Go values (preserving exact
+// integer precision via UseNumber) and re-encoding with sorted map keys.
 func CanonicalJSON(raw json.RawMessage) string {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" || trimmed == "null" {
 		return ""
 	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal([]byte(trimmed), &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return trimmed
 	}
 	out, err := json.Marshal(v)
@@ -305,9 +308,10 @@ func Load(path string) (*ServerPin, error) {
 	return &rec, nil
 }
 
-// Save persists a ServerPin to path with 0600 permissions.
+// Save persists a ServerPin to path atomically (temp file + rename) with 0600 permissions.
 func Save(path string, rec *ServerPin) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	data, err := json.MarshalIndent(rec, "", "  ")
@@ -315,7 +319,31 @@ func Save(path string, rec *ServerPin) error {
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0o600)
+
+	tmp, err := os.CreateTemp(dir, ".pin-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // Verify checks a complete tools/list response against duplicate names, poisoning rules,

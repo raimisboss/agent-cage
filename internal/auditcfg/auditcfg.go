@@ -311,9 +311,9 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 			safeArgs := make([]string, len(srv.Args))
 			for i, a := range srv.Args {
 				redactedArg, _ := redactor.Redact(a)
-				safeArgs[i] = redactedArg
+				safeArgs[i] = shellQuote(redactedArg)
 			}
-			suggested := fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s %s", name, srv.Command, strings.Join(safeArgs, " "))
+			suggested := fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s %s", shellQuote(name), shellQuote(srv.Command), strings.Join(safeArgs, " "))
 			rep.Findings = append(rep.Findings, Finding{
 				Severity: SeverityHigh,
 				Category: "unsandboxed_mcp",
@@ -889,18 +889,59 @@ func (r Report) FormatText() string {
 		return b.String()
 	}
 	for _, f := range r.Findings {
-		loc := f.Source
+		loc := stripControlChars(f.Source)
 		if f.Server != "" {
-			loc = fmt.Sprintf("%s [server: %s]", f.Source, f.Server)
+			loc = fmt.Sprintf("%s [server: %s]", stripControlChars(f.Source), stripControlChars(f.Server))
 		}
 		fmt.Fprintf(&b, "[%s] %s\n", f.Severity, loc)
-		fmt.Fprintf(&b, "  Issue: %s\n", f.Message)
+		fmt.Fprintf(&b, "  Issue: %s\n", stripControlChars(f.Message))
 		if f.Fix != "" {
-			fmt.Fprintf(&b, "  Fix:   %s\n", f.Fix)
+			fmt.Fprintf(&b, "  Fix:   %s\n", stripControlChars(f.Fix))
 		}
 		b.WriteString("\n")
 	}
 	fmt.Fprintf(&b, "Summary: %d critical, %d high, %d medium, %d info\n",
 		r.Counts.Critical, r.Counts.High, r.Counts.Medium, r.Counts.Info)
+	return b.String()
+}
+
+func shellQuote(s string) string {
+	s = stripControlChars(s)
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/' || c == ':' || c == '@' || c == '=') {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func stripControlChars(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 0x1b {
+			// Skip ANSI CSI sequence if present.
+			if i+1 < len(s) && s[i+1] == '[' {
+				i += 2
+				for i < len(s) && !(s[i] >= '@' && s[i] <= '~') {
+					i++
+				}
+			}
+			continue
+		}
+		if c >= 0x20 && c != 0x7f {
+			b.WriteByte(c)
+		}
+	}
 	return b.String()
 }

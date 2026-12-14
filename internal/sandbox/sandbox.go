@@ -204,6 +204,14 @@ func BuildSeatbeltProfile(cfg Config) string {
 	b.WriteString("  (global-name \"com.apple.appleevents\")\n")
 	b.WriteString("  (global-name \"com.apple.coreservices.appleevents\")\n")
 	b.WriteString("  (global-name \"com.apple.pasteboard.1\")\n")
+	b.WriteString(")\n")
+	b.WriteString("; Block cross-process inspection/signaling, TTY ioctl injection (TIOCSTI), and Docker socket escapes\n")
+	b.WriteString("(deny process-info* (target others))\n")
+	b.WriteString("(deny signal (target others))\n")
+	b.WriteString("(deny file-ioctl (regex #\"^/dev/tty\"))\n")
+	b.WriteString("(deny network-outbound\n")
+	b.WriteString("  (literal \"/var/run/docker.sock\")\n")
+	b.WriteString("  (literal \"/private/var/run/docker.sock\")\n")
 	b.WriteString(")\n\n")
 
 	// Restrict all writes to null/tty devices, isolated temp dir, and explicitly allowed write dirs.
@@ -257,10 +265,11 @@ func BuildSeatbeltProfile(cfg Config) string {
 		b.WriteString("\n")
 	}
 
-	// Block network egress/ingress and DNS resolver exfiltration if requested.
+	// Block network egress/ingress, Unix sockets, and DNS resolver exfiltration if requested.
 	if cfg.NoNet {
-		b.WriteString("; Block remote network and DNS resolver access\n")
+		b.WriteString("; Block remote network, Unix-domain sockets, and DNS resolver access\n")
 		b.WriteString("(deny network-outbound (remote ip))\n")
+		b.WriteString("(deny network-outbound (remote unix-socket))\n")
 		b.WriteString("(deny network-outbound (literal \"/var/run/mDNSResponder\"))\n")
 		b.WriteString("(deny mach-lookup\n")
 		b.WriteString("  (global-name \"com.apple.dnssd.service\")\n")

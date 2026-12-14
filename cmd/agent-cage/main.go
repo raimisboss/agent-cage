@@ -26,7 +26,7 @@ import (
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
-var version = "0.2.0"
+var version = "0.2.1"
 
 type stringList []string
 
@@ -240,8 +240,15 @@ func runAgent(args []string) int {
 			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
 			return 2
 		}
+		if home, hErr := os.UserHomeDir(); hErr == nil && filepath.Clean(absWS) == filepath.Clean(home) {
+			fmt.Fprintln(os.Stderr, "[agent-cage] refusing --workspace set to $HOME (pass a specific project directory instead)")
+			return 2
+		}
 		finalWriteDirs = append(finalWriteDirs, absWS)
 		workDir = absWS
+	}
+	if len(allowHosts) > 0 && !*noNet {
+		fmt.Fprintln(os.Stderr, "[agent-cage] WARNING: --allow-host without --no-net does not block direct outbound connections")
 	}
 
 	var allowLocalPorts []int
@@ -451,6 +458,10 @@ func runWrap(args []string) int {
 	var allowLocalPorts []int
 	if proxyPort > 0 {
 		allowLocalPorts = []int{proxyPort}
+	}
+
+	if len(allowHosts) > 0 && !*noNet {
+		fmt.Fprintln(os.Stderr, "[agent-cage] WARNING: --allow-host without --no-net does not block direct outbound connections")
 	}
 
 	sbCfg := sandbox.Config{

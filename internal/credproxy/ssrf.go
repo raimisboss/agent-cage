@@ -14,14 +14,19 @@ var (
 	// loopback, link-local, metadata, or non-public IP address.
 	ErrBlockedIP = errors.New("upstream IP address blocked by SSRF policy")
 
-	cgnatPrefix  = netip.MustParsePrefix("100.64.0.0/10")
-	benchPrefix  = netip.MustParsePrefix("198.18.0.0/15")
-	docV4Prefix1 = netip.MustParsePrefix("192.0.2.0/24")
-	docV4Prefix2 = netip.MustParsePrefix("198.51.100.0/24")
-	docV4Prefix3 = netip.MustParsePrefix("203.0.113.0/24")
-	docV6Prefix  = netip.MustParsePrefix("2001:db8::/32")
-	nat64Prefix  = netip.MustParsePrefix("64:ff9b::/96")
-	discardV6    = netip.MustParsePrefix("100::/64")
+	thisNetPrefix = netip.MustParsePrefix("0.0.0.0/8")
+	reservedV4    = netip.MustParsePrefix("240.0.0.0/4")
+	ietfProtoV4   = netip.MustParsePrefix("192.0.0.0/24")
+	cgnatPrefix   = netip.MustParsePrefix("100.64.0.0/10")
+	benchPrefix   = netip.MustParsePrefix("198.18.0.0/15")
+	docV4Prefix1  = netip.MustParsePrefix("192.0.2.0/24")
+	docV4Prefix2  = netip.MustParsePrefix("198.51.100.0/24")
+	docV4Prefix3  = netip.MustParsePrefix("203.0.113.0/24")
+	docV6Prefix   = netip.MustParsePrefix("2001:db8::/32")
+	teredoV6      = netip.MustParsePrefix("2001::/32")
+	sixToFourV6   = netip.MustParsePrefix("2002::/16")
+	nat64Prefix   = netip.MustParsePrefix("64:ff9b::/96")
+	discardV6     = netip.MustParsePrefix("100::/64")
 )
 
 // IsPublicIP returns true only for globally routable unicast IPs, rejecting loopback,
@@ -44,8 +49,9 @@ func IsPublicIP(ip net.IP) bool {
 		return false
 	}
 	for _, blocked := range []netip.Prefix{
+		thisNetPrefix, reservedV4, ietfProtoV4,
 		cgnatPrefix, benchPrefix, docV4Prefix1, docV4Prefix2, docV4Prefix3,
-		docV6Prefix, nat64Prefix, discardV6,
+		docV6Prefix, teredoV6, sixToFourV6, nat64Prefix, discardV6,
 	} {
 		if blocked.Contains(addr) {
 			return false

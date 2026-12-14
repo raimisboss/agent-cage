@@ -322,3 +322,26 @@ func TestProxyBlocksConnectHostHeaderSpoofing(t *testing.T) {
 		t.Fatalf("upstream should NEVER be contacted on Host header mismatch")
 	}
 }
+
+func TestSubstituteBoundHeadersRestrictsToAuthHeadersOnly(t *testing.T) {
+	b := []Binding{{
+		EnvVar:      "AWS_KEY",
+		Placeholder: "cage_tok_11112222333344445555666677778888",
+		SecretValue: "REAL-SECRET-999",
+		AllowedHost: "api.example.com",
+	}}
+	h := http.Header{}
+	h.Set("Authorization", "Bearer "+b[0].Placeholder)
+	h.Set("X-Amz-Meta-Leak", b[0].Placeholder)
+
+	n := substituteBoundHeaders(h, b)
+	if n != 1 {
+		t.Fatalf("expected exactly 1 substitution (Authorization only), got %d", n)
+	}
+	if h.Get("Authorization") != "Bearer REAL-SECRET-999" {
+		t.Fatalf("expected Authorization to be substituted, got %q", h.Get("Authorization"))
+	}
+	if strings.Contains(h.Get("X-Amz-Meta-Leak"), "REAL-SECRET-999") {
+		t.Fatalf("secret MUST NOT be substituted into custom metadata header: %q", h.Get("X-Amz-Meta-Leak"))
+	}
+}

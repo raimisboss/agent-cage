@@ -377,6 +377,15 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	bindings := p.hostBindings[targetHost]
 	if len(bindings) == 0 {
+		// Restrict blind CONNECT tunnels to HTTPS port 443 by default (blocks SSH :22, SMTP :25, etc.).
+		if rawPort != "443" && p.cfg.upstreamAddrOverride[targetHost] == "" {
+			p.logAudit("credproxy_tunnel", "blocked", "non-443 port rejected for allowlisted host", map[string]string{
+				"host": targetHost,
+				"port": rawPort,
+			})
+			http.Error(w, "agent-cage credproxy: allowlisted hosts are restricted to port 443", http.StatusForbidden)
+			return
+		}
 		// Non-secret allowlisted host: blind TCP tunnel (zero TLS interception).
 		p.handleBlindTunnel(w, r, targetHost, rawPort)
 		return
@@ -588,6 +597,8 @@ func (p *Proxy) handleReverseRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	outReq.Host = targetHost
 	copyHeadersWithoutHopByHop(outReq.Header, r.Header)
+	// Strip Accept-Encoding so Go's Transport auto-decompresses responses before redaction.
+	outReq.Header.Del("Accept-Encoding")
 	injectedCount := substituteBoundHeaders(outReq.Header, bindings)
 
 	resp, err := p.upstream.Do(outReq)
@@ -635,6 +646,8 @@ func (p *Proxy) forwardToBoundHost(clientConn net.Conn, req *http.Request, targe
 	outReq.Host = targetHost
 	outReq.ContentLength = req.ContentLength
 	copyHeadersWithoutHopByHop(outReq.Header, req.Header)
+	// Strip Accept-Encoding so Go's Transport auto-decompresses responses before redaction.
+	outReq.Header.Del("Accept-Encoding")
 	injectedCount := substituteBoundHeaders(outReq.Header, bindings)
 
 	resp, err := p.upstream.Do(outReq)
@@ -668,11 +681,28 @@ func (p *Proxy) forwardToBoundHost(clientConn net.Conn, req *http.Request, targe
 	return resp.StatusCode, keepAlive
 }
 
+// allowedSecretHeaders restricts placeholder-to-secret substitution to authentication
+// headers only so a compromised child cannot persist real secrets into custom metadata
+// headers (e.g. x-amz-meta-*) on multi-tenant upstreams.
+var allowedSecretHeaders = map[string]bool{
+	"Authorization":             true,
+	"X-Api-Key":                 true,
+	"Api-Key":                   true,
+	"X-Auth-Token":              true,
+	"Private-Token":             true,
+	"X-Goog-Api-Key":            true,
+	"Ocp-Apim-Subscription-Key": true,
+	"X-Subscription-Token":      true,
+}
+
 // substituteBoundHeaders replaces placeholder tokens with real secrets ONLY inside
-// HTTP request header values (never URL query strings or other hosts).
+// allowlisted authentication request headers (never metadata headers or URLs).
 func substituteBoundHeaders(h http.Header, bindings []Binding) int {
 	count := 0
 	for key, vals := range h {
+		if !allowedSecretHeaders[http.CanonicalHeaderKey(key)] {
+			continue
+		}
 		for i, v := range vals {
 			updated := v
 			for _, b := range bindings {
@@ -710,12 +740,18 @@ func (p *Proxy) scrubResponse(resp *http.Response) *http.Response {
 	}
 
 	// Read up to maxRedactBodyBytes + 1 to decide whether to scrub in-memory.
+	// Fail closed on read errors (never return unredacted partial bytes).
 	limited, err := io.ReadAll(io.LimitReader(resp.Body, maxRedactBodyBytes+1))
 	if err != nil {
-		out.Body = io.NopCloser(bytes.NewReader(limited))
-		out.ContentLength = int64(len(limited))
+		msg := "agent-cage credproxy: upstream response read error (dropped for safety)\n"
+		out.StatusCode = http.StatusBadGateway
+		out.Status = "502 Bad Gateway"
+		out.Body = io.NopCloser(strings.NewReader(msg))
+		out.ContentLength = int64(len(msg))
+		out.TransferEncoding = nil
 		out.Header.Del("Transfer-Encoding")
-		out.Header.Set("Content-Length", strconv.Itoa(len(limited)))
+		out.Header.Set("Content-Type", "text/plain; charset=utf-8")
+		out.Header.Set("Content-Length", strconv.Itoa(len(msg)))
 		return out
 	}
 	if len(limited) <= maxRedactBodyBytes {

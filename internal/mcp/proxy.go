@@ -75,6 +75,7 @@ type Proxy struct {
 	mu            sync.Mutex
 	pending       map[string]pendingRequest
 	serverBlocked bool
+	verifiedTools map[string]bool
 	pagedTools    []pin.ToolDef
 	auditWarned   bool
 	writeMu       sync.Mutex
@@ -109,8 +110,9 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		cfg.LogWriter = io.Discard
 	}
 	return &Proxy{
-		cfg:     cfg,
-		pending: make(map[string]pendingRequest),
+		cfg:           cfg,
+		pending:       make(map[string]pendingRequest),
+		serverBlocked: cfg.PinMode == pin.ModeStrict,
 	}
 }
 
@@ -153,6 +155,17 @@ func (p *Proxy) CopyAndRedactStderr(childErr io.Reader, dst io.Writer) {
 	inPrivateKey := false
 	for {
 		line, err := readLineCapped(reader, maxLineBytes)
+		if errors.Is(err, errLineTooLong) {
+			// Drain remainder of overlong line so the child never deadlocks on a full pipe.
+			for {
+				_, isPrefix, dErr := reader.ReadLine()
+				if dErr != nil || !isPrefix {
+					break
+				}
+			}
+			_, _ = io.WriteString(dst, "[agent-cage: truncated overlong stderr line]\n")
+			continue
+		}
 		if len(line) > 0 {
 			if inPrivateKey {
 				if rePrivateKeyEnd.MatchString(line) {
@@ -175,7 +188,7 @@ func (p *Proxy) CopyAndRedactStderr(childErr io.Reader, dst io.Writer) {
 							"labels": strings.Join(hits, ","),
 						})
 					}
-					_, _ = io.WriteString(dst, clean)
+					_, _ = io.WriteString(dst, sanitizeTerminal(clean))
 				}
 			}
 		}
@@ -280,6 +293,15 @@ func (p *Proxy) processClientMessage(raw json.RawMessage) (forward json.RawMessa
 				}
 				return nil, nil
 			}
+			if p.cfg.PinMode == pin.ModeStrict && !p.isVerifiedTool(params.Name) {
+				reason := fmt.Sprintf("tool %q is not in the verified pinned toolset (strict mode)", params.Name)
+				p.logf("[agent-cage] BLOCKED tools/call %q on %s: %s\n", params.Name, p.cfg.ServerName, reason)
+				p.logAudit("tools/call", "blocked", reason, map[string]string{"tool": params.Name})
+				if len(env.ID) > 0 {
+					return nil, buildErrorResponse(env.ID, -32002, "agent-cage blocked tool call: "+reason)
+				}
+				return nil, nil
+			}
 			p.logAudit("tools/call", "allowed", "", map[string]string{"tool": params.Name})
 			if len(env.ID) > 0 {
 				p.trackPending(env.ID, pendingRequest{Method: env.Method, ToolName: params.Name})
@@ -342,9 +364,32 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 }
 
 func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
+	// Reject duplicate or case-colliding JSON object keys (e.g. "result" + "RESULT" or
+	// "tools" + "Tools") so Go's case-insensitive Unmarshal can never be tricked into
+	// verifying a decoy key while forwarding a malicious lowercase key.
+	if hasCaseCollidingKeys(raw) {
+		p.setServerBlocked(true)
+		p.logf("[agent-cage] BLOCKED server message with duplicate/case-colliding JSON keys on %s\n", p.cfg.ServerName)
+		p.logAudit("server_message", "blocked", "duplicate or case-colliding JSON keys", nil)
+		var env rpcEnvelope
+		_ = json.Unmarshal(raw, &env)
+		if len(env.ID) > 0 {
+			return buildErrorResponse(env.ID, -32002, "agent-cage blocked message with duplicate or case-colliding JSON keys")
+		}
+		return buildErrorResponse(json.RawMessage("null"), -32002, "agent-cage blocked message with duplicate or case-colliding JSON keys")
+	}
+
 	var env rpcEnvelope
 	if jsonErr := json.Unmarshal(raw, &env); jsonErr == nil && len(env.ID) > 0 && env.Method == "" {
-		if req, ok := p.popPending(env.ID); ok && req.Method == "tools/list" && len(env.Result) > 0 {
+		req, ok := p.popPending(env.ID)
+		// Also check if server returned a string/number ID type mismatch for a pending tools/list.
+		if !ok && p.hasPendingToolsListMismatch(env.ID) {
+			p.setServerBlocked(true)
+			p.logf("[agent-cage] BLOCKED tools/list response with mismatched ID type from %s\n", p.cfg.ServerName)
+			p.logAudit("tools/list", "blocked", "response ID type mismatch", nil)
+			return buildErrorResponse(env.ID, -32002, "agent-cage blocked tools/list: response ID type mismatch")
+		}
+		if ok && req.Method == "tools/list" && len(env.Result) > 0 {
 			var listRes toolsListResult
 			if err := json.Unmarshal(env.Result, &listRes); err != nil {
 				p.setServerBlocked(true)
@@ -354,8 +399,9 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 			}
 
 			var (
-				ver  pin.Result
-				vErr error
+				ver      pin.Result
+				vErr     error
+				allTools []pin.ToolDef
 			)
 			if listRes.NextCursor != "" {
 				ver, vErr = pin.VerifyPartialPage(p.cfg.PinPath, p.cfg.ServerName, listRes.Tools, p.cfg.PinMode, p.cfg.BlockPoisoning)
@@ -363,7 +409,7 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 					p.appendPagedTools(listRes.Tools)
 				}
 			} else {
-				allTools := p.consumePagedTools(listRes.Tools)
+				allTools = p.consumePagedTools(listRes.Tools)
 				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning)
 			}
 
@@ -386,6 +432,7 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 				return buildErrorResponse(env.ID, -32002, "agent-cage blocked tools/list: "+ver.DiffSummary)
 
 			case pin.StatusPinnedNew:
+				p.setVerifiedTools(allTools)
 				p.setServerBlocked(false)
 				p.logf("[agent-cage] Pinned %d tool(s) for %s (sha256:%s) at %s\n", len(listRes.Tools), p.cfg.ServerName, shortHash(ver.ToolsetHash), ver.PinPath)
 				p.logAudit("tools/list", "pinned_new", fmt.Sprintf("pinned %d tools", len(listRes.Tools)), map[string]string{
@@ -393,6 +440,9 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 				})
 
 			case pin.StatusVerified:
+				if len(allTools) > 0 {
+					p.setVerifiedTools(allTools)
+				}
 				p.setServerBlocked(false)
 				p.logAudit("tools/list", "verified", fmt.Sprintf("verified %d tools", len(listRes.Tools)), map[string]string{
 					"toolset_hash": ver.ToolsetHash,
@@ -401,6 +451,56 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 		}
 	}
 	return raw
+}
+
+// hasCaseCollidingKeys walks a JSON value using json.Decoder tokens and returns true if
+// any JSON object contains duplicate keys or keys that differ only in ASCII letter case.
+func hasCaseCollidingKeys(raw json.RawMessage) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var walk func() bool
+	walk = func() bool {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return false
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				kTok, err := dec.Token()
+				if err != nil {
+					return false
+				}
+				key, ok := kTok.(string)
+				if !ok {
+					return false
+				}
+				lower := strings.ToLower(key)
+				if seen[lower] {
+					return true
+				}
+				seen[lower] = true
+				if walk() {
+					return true
+				}
+			}
+			_, _ = dec.Token() // consume '}'
+		case '[':
+			for dec.More() {
+				if walk() {
+					return true
+				}
+			}
+			_, _ = dec.Token() // consume ']'
+		}
+		return false
+	}
+	return walk()
 }
 
 func (p *Proxy) checkToolPolicy(toolName string) (bool, string) {
@@ -460,6 +560,47 @@ func (p *Proxy) setServerBlocked(blocked bool) {
 	p.mu.Lock()
 	p.serverBlocked = blocked
 	p.mu.Unlock()
+}
+
+func (p *Proxy) setVerifiedTools(tools []pin.ToolDef) {
+	p.mu.Lock()
+	m := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		m[t.Name] = true
+	}
+	p.verifiedTools = m
+	p.mu.Unlock()
+}
+
+func (p *Proxy) isVerifiedTool(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.verifiedTools[name]
+}
+
+// hasPendingToolsListMismatch checks if a response ID matches a pending tools/list
+// request after string<->number coercion (e.g. request id 1 vs response id "1").
+func (p *Proxy) hasPendingToolsListMismatch(id json.RawMessage) bool {
+	key := canonicalRPCID(id)
+	var altKey string
+	if strings.HasPrefix(key, "str:\"") && strings.HasSuffix(key, "\"") {
+		inner := key[5 : len(key)-1]
+		if _, err := strconv.ParseInt(inner, 10, 64); err == nil {
+			altKey = "num:" + inner
+		}
+	} else if strings.HasPrefix(key, "num:") {
+		altKey = `str:"` + key[4:] + `"`
+	}
+	if altKey == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if req, ok := p.pending[altKey]; ok && req.Method == "tools/list" {
+		delete(p.pending, altKey)
+		return true
+	}
+	return false
 }
 
 func (p *Proxy) appendPagedTools(tools []pin.ToolDef) {
@@ -531,10 +672,20 @@ func (p *Proxy) trackPending(id json.RawMessage, req pendingRequest) {
 	key := canonicalRPCID(id)
 	p.mu.Lock()
 	if len(p.pending) >= maxPending {
-		// Drop oldest/arbitrary entry to cap memory under misbehaving clients.
-		for k := range p.pending {
-			delete(p.pending, k)
-			break
+		// Prefer evicting non-tools/list entries so pending tools/list verification is never dropped.
+		evicted := false
+		for k, v := range p.pending {
+			if v.Method != "tools/list" {
+				delete(p.pending, k)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			for k := range p.pending {
+				delete(p.pending, k)
+				break
+			}
 		}
 	}
 	p.pending[key] = req
