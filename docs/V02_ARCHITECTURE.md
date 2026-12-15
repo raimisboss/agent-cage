@@ -26,6 +26,26 @@ agent-cage run \
 
 ### Execution Flow
 
+```mermaid
+flowchart TD
+  Start["agent-cage command"] --> Cmd{"Subcommand"}
+  Cmd -->|"audit"| Audit["Read-only scan of Claude, Codex TOML, Cursor,\nVS Code, Antigravity, Gemini & repo ignore files"]
+  Audit --> AuditOut["Redacted findings (exit 0 clean / exit 1 --fail-on-high)"]
+
+  Cmd -->|"run / wrap"| WS{"--workspace == $HOME?"}
+  WS -->|"Yes"| Refuse["Fail closed (exit 2)"]
+  WS -->|"No"| Prep["Resolve OS keychain secrets;\ngenerate cage_tok_ placeholder;\nstart 127.0.0.1:0 proxy + in-RAM P-256 CA"]
+
+  Prep --> Plat{"Host OS"}
+  Plat -->|"macOS Seatbelt"| Mac["Default-deny $HOME reads; deny .env*, ~/.ssh, ~/.aws, Mach IPC;\n--no-net + --proxy-secret allows only localhost:proxyPort"]
+  Plat -->|"Linux bubblewrap"| LinCheck{"--no-net + --proxy-secret?"}
+  LinCheck -->|"Yes"| LinFail["Fail closed (exit 1:\n--unshare-net isolates loopback)"]
+  LinCheck -->|"No"| LinRun["tmpfs $HOME, --unshare-pid/ipc/uts,\n--cap-drop ALL, mask .env* & sensitive paths"]
+
+  Mac --> Child["Sandboxed child process"]
+  LinRun --> Child
+```
+
 1. **Opaque placeholder in child environment:** `agent-cage` resolves each `--proxy-secret ENV_VAR=source@host` from the OS keychain (or `env:HOST_VAR`), generates a random per-session placeholder (`cage_tok_<32hex>`), and exports **only the placeholder** into the child process environment.
 2. **Authenticated loopback listener:** `agent-cage` binds `127.0.0.1:0` (OS-assigned ephemeral port) and injects `HTTP_PROXY` / `HTTPS_PROXY` containing per-session random Basic credentials (`cage:<32hex>`). Requests without valid `Proxy-Authorization` are rejected with `407 Proxy Authentication Required`.
 3. **Ephemeral per-run CA (no host Keychain/trust-store changes):** An ECDSA P-256 CA private key is generated in parent process RAM only and never written to disk. Only the public CA certificate (and a combined system-roots + ephemeral CA bundle) is written into the child's isolated temporary directory (`0600`) and exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, and `GIT_SSL_CAINFO`.
@@ -38,6 +58,67 @@ agent-cage run \
    - `internal/sandbox` emits `(allow network-outbound (remote tcp "localhost:<port>"))` after `(deny network-outbound (remote ip))` and `(deny network-outbound (literal "/var/run/mDNSResponder"))`.
    - The sandboxed process cannot establish any direct outbound TCP/UDP/DNS connection; all network traffic must traverse `agent-cage`'s domain-bound proxy.
    - On Linux (`bubblewrap`), `--no-net` enables `--unshare-net` (which isolates loopback). Combining `--no-net` with `--proxy-secret` on Linux fails closed with a clear error rather than silently weakening isolation.
+
+### Credential Proxy Decision Tree (`internal/credproxy`)
+
+```mermaid
+flowchart TD
+  Req["Outbound request to 127.0.0.1:port"] --> Rev{"Path starts with /r/?"}
+  Rev -->|"Yes"| RevTok{"Constant-time route token valid?"}
+  RevTok -->|"Empty / Invalid"| RevErr["404 Not Found / 403 Forbidden"]
+  RevTok -->|"Valid"| RevFwd["Upgrade to HTTPS targetHost;\nstrip Accept-Encoding; inject bound headers;\nSafeDialContext + ErrUseLastResponse + redact"]
+
+  Rev -->|"No"| Auth{"Constant-time Proxy-Authorization valid?"}
+  Auth -->|"No"| E407["407 Proxy Authentication Required"]
+  Auth -->|"Yes"| Method{"HTTP Method"}
+
+  Method -->|"Plain HTTP"| PlainBound{"Secret-bound host?"}
+  PlainBound -->|"Yes"| E403Downgrade["403 Forbidden (blocks TLS downgrade)"]
+  PlainBound -->|"No"| PlainAllow{"Host allowlisted?"}
+  PlainAllow -->|"No"| E403Unlisted["403 Forbidden"]
+  PlainAllow -->|"Yes"| PlainFwd["SafeDialContext -> Forward HTTP + redact"]
+
+  Method -->|"CONNECT"| Allow{"Host allowlisted?"}
+  Allow -->|"No"| E403Host["403 Forbidden"]
+  Allow -->|"Yes"| Port{"Target port == 443?"}
+  Port -->|"No"| E403Port["403 Forbidden (blocks SSH :22, SMTP :25)"]
+  Port -->|"Yes"| Bound{"Has --proxy-secret binding?"}
+
+  Bound -->|"No (--allow-host)"| Blind["SafeDialContext (private/metadata IP -> 403)\n-> Blind TCP tunnel (zero MITM)"]
+  Bound -->|"Yes"| TLS["TLS 1.2+ leaf cert from in-RAM CA"]
+  TLS --> HostPin{"Inner Host == CONNECT host?"}
+  HostPin -->|"No"| E400["400 Bad Request"]
+  HostPin -->|"Yes"| Swap["Substitute cage_tok_ in HTTP headers only;\nSafeDialContext -> Upstream TLS 1.2+;\nCheckRedirect: ErrUseLastResponse"]
+  Swap --> Redact["Scrub response headers & body (<=16 MiB)\nvia secrets.Redactor -> Return to child"]
+```
+
+### MCP STDIO Firewall Flow (`internal/mcp` & `internal/pin`)
+
+```mermaid
+flowchart TD
+  subgraph C2S["Client -> Sandboxed MCP Server (tools/call)"]
+    CIn["JSON-RPC line (batches split per item)"] --> Blocked{"Server blocked by failed tools/list?"}
+    Blocked -->|"Yes"| Err32002a["JSON-RPC -32002 Blocked"]
+    Blocked -->|"No"| Policy{"Valid tool name + --deny-tool / --allow-tool?"}
+    Policy -->|"Denied / Malformed"| Err32001["JSON-RPC -32001 Blocked"]
+    Policy -->|"Allowed"| Strict{"Strict pin mode: tool in verified set?"}
+    Strict -->|"No"| Err32002b["JSON-RPC -32002 Blocked"]
+    Strict -->|"Yes"| FwdChild["Forward to child stdin + audit log"]
+  end
+
+  subgraph S2C["Sandboxed MCP Server -> Client"]
+    SOut["Child stdout line"] --> Scrubber["RedactJSONMessage (raw, base64, URL, JSON escapes)"]
+    Scrubber --> KeyCheck{"Duplicate or case-colliding JSON keys?"}
+    KeyCheck -->|"Yes"| LockKey["Lock server + JSON-RPC -32002"]
+    KeyCheck -->|"No"| IdCheck{"tools/list ID type mismatch?"}
+    IdCheck -->|"Yes"| LockID["Lock server + JSON-RPC -32002"]
+    IdCheck -->|"No"| IsList{"Pending tools/list result?"}
+    IsList -->|"No"| PassClient["Forward clean JSON-RPC to client"]
+    IsList -->|"Yes"| PinCheck["pin.Verify: canonical SHA-256 hash,\npoisoning heuristics & duplicate names"]
+    PinCheck -->|"Poison / Rug-pull / Unpinned"| LockPin["Lock server + JSON-RPC -32002 with diff"]
+    PinCheck -->|"Verified / Pinned new"| PassList["Unlock verified toolset -> Forward to client"]
+  end
+```
 
 ## 3. Threat Model & Mitigations
 

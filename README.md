@@ -39,6 +39,29 @@ agent-cage run \
   -- claude
 ```
 
+## How enforcement works
+
+```mermaid
+flowchart LR
+  CLI["agent-cage run / wrap"] --> OS{"OS sandbox"}
+  OS -->|"macOS Seatbelt"| MAC["Workspace RW only; $HOME/.env/.ssh denied; --no-net locks egress to 127.0.0.1:port"]
+  OS -->|"Linux bubblewrap"| LIN["Isolated tmpfs $HOME; .env masked; --no-net + --proxy-secret fails closed"]
+
+  MAC --> CHILD["Sandboxed CLI or MCP server\n(holds cage_tok_... placeholder only)"]
+  LIN --> CHILD
+
+  CHILD -->|"HTTPS_PROXY / CONNECT"| CP{"credproxy\nProxy-Auth -> Allowlist -> Port 443"}
+  CP -->|"Bad auth / unlisted / non-443"| BLK["407 / 403 Blocked"]
+  CP -->|"--allow-host (no secret)"| TUN["SafeDialContext -> Blind TCP tunnel\n(zero MITM)"]
+  CP -->|"--proxy-secret host"| SUB["Ephemeral RAM CA -> Host pin (400)\nSafeDialContext -> Header-only swap\nNo 3xx redirect -> Scrub response"]
+
+  CHILD -->|"MCP STDIO (wrap)"| MCP{"MCP firewall\nSHA-256 pin + poisoning + policy"}
+  MCP -->|"Rug-pull / poison / denied tool"| RPCERR["JSON-RPC -32001 / -32002\nBlocked with diff"]
+  MCP -->|"Verified & allowed"| RED["Redact stdout/stderr -> Local JSONL log"]
+```
+
+See [docs/V02_ARCHITECTURE.md](docs/V02_ARCHITECTURE.md) for the full sandbox, credential-proxy and MCP firewall flowcharts.
+
 ## What a blocked leak looks like
 
 ```text
