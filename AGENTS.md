@@ -67,3 +67,23 @@ Run this only when Raimis starts it by name ("run the improvement loop on X"). I
 - **Stop** when every criterion passes, after 3 rounds in a row that turn no criterion from fail to pass, or after 5 rounds, whichever comes first.
 - **Leftover gaps** go in the pull request description. No separate backlog file.
 <!-- END agent-config:improvement-loop -->
+
+<!-- BEGIN agent-config:code-review (generated from raimisboss/agent-config shared/code-review.md; edit it there and run scripts/sync.mjs) -->
+## Pull request reviews
+
+Codex review status: **not switched on yet** (20 December 2026). Until Raimis confirms the ChatGPT Codex Connector app is installed and automatic review is on, and this line says so, skip the asking and waiting steps below and say in the pull request that no Codex review ran.
+
+- **Builder and reviewer:** a model never reviews its own pull request. Claude builds and Codex reviews. A pull request built by Codex or Jules gets a Claude review instead.
+- **Ask:** when an agent marks a pull request ready for review, it comments `@codex review`.
+- **Before merging:** an agent that may merge under Raimis's standing approval waits up to 30 minutes for the Codex review. It fixes every P0 or P1 finding or replies on the pull request saying why not, after checking each claim against the files. No review within 30 minutes means no merge: tell Raimis instead.
+- **Jules:** Jules builds only from GitHub issues Raimis has labelled for it. Its pull requests count as code changes and need Raimis's explicit yes before merging.
+
+## Code Review Rules
+
+Flag these as P1. They add to this file's own rules.
+
+- **Secrets:** a token, key, password, `.env*` or `.dev.vars*` file, or a private draft is committed, logged or sent in an error message.
+- **Invented facts:** a figure, client, testimonial, result, citation or test outcome with no source in the repository or the pull request.
+- **Approval gates:** automation that deploys, publishes, tags, releases, sends email or writes to production data with no step where Raimis approves it.
+- **Weakened checks:** a test or check skipped, deleted or loosened so that it passes.
+<!-- END agent-config:code-review -->
