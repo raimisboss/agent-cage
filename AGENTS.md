@@ -35,3 +35,10 @@ Local-first, zero-surveillance security boundary for AI coding agents and Model 
 - Never add network telemetry, analytics or cloud phone-home behaviour.
 - Never log raw secret values to stdout, stderr or the audit log.
 - Preserve deterministic, verifiable security boundaries; clearly document OS sandbox guarantees and limitations.
+
+## Changelog and releases
+
+- Every user-visible change (feature, fix, breaking change, security fix) gets an entry under `## [Unreleased]` in `CHANGELOG.md` in the same pull request. Follow Keep a Changelog and Semantic Versioning.
+- A release moves the Unreleased entries under `## [x.y.z] - YYYY-MM-DD`, updates the version in the code and README, tags `vX.Y.Z` and publishes a GitHub release whose notes are that changelog section. Tags and releases need Raimis's approval.
+- The README holds the public facts: what the product does, how to install it and the current version.
+- raimisboss.com reads this changelog, the releases and the README weekly and updates its product page itself. Do not edit the website, prices or sales copy from this repository.
