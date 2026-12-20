@@ -36,9 +36,21 @@ Local-first, zero-surveillance security boundary for AI coding agents and Model 
 - Never log raw secret values to stdout, stderr or the audit log.
 - Preserve deterministic, verifiable security boundaries; clearly document OS sandbox guarantees and limitations.
 
+<!-- BEGIN agent-config:common (generated from raimisboss/agent-config shared/common.md; edit it there and run scripts/sync.mjs) -->
+## Shared rules for Raimis's repositories
+
+These apply in every repository listed in `raimisboss/agent-config`. If this file's own rules are stricter, they win.
+
+- **Approval:** work on a branch and open a pull request. Never push to `main` or `master`, deploy, write to production data, publish, tag or release without Raimis's explicit approval for that action.
+- **Facts:** never invent facts, figures, clients, testimonials, results, citations or test outcomes. Say what you checked and what you did not.
+- **Language:** write English prose, documentation, commit messages and pull requests in British English (`-ise`), following [raimisboss/ai-writing-rules](https://github.com/raimisboss/ai-writing-rules). Keep code identifiers, quotations and interface labels exact.
+<!-- END agent-config:common -->
+
+<!-- BEGIN agent-config:changelog-releases (generated from raimisboss/agent-config shared/changelog-releases.md; edit it there and run scripts/sync.mjs) -->
 ## Changelog and releases
 
 - Every user-visible change (feature, fix, breaking change, security fix) gets an entry under `## [Unreleased]` in `CHANGELOG.md` in the same pull request. Follow Keep a Changelog and Semantic Versioning.
 - A release moves the Unreleased entries under `## [x.y.z] - YYYY-MM-DD`, updates the version in the code and README, tags `vX.Y.Z` and publishes a GitHub release whose notes are that changelog section. Tags and releases need Raimis's approval.
 - The README holds the public facts: what the product does, how to install it and the current version.
 - raimisboss.com reads this changelog, the releases and the README weekly and updates its product page itself. Do not edit the website, prices or sales copy from this repository.
+<!-- END agent-config:changelog-releases -->
