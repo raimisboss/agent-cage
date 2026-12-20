@@ -55,28 +55,30 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - raimisboss.com reads this changelog, the releases and the README weekly and updates its product page itself. Do not edit the website, prices or sales copy from this repository.
 <!-- END agent-config:changelog-releases -->
 
-<!-- BEGIN agent-config:improvement-loop (generated from raimisboss/agent-config shared/improvement-loop.md; edit it there and run scripts/sync.mjs) -->
-## Improvement loop (optional)
+<!-- BEGIN agent-config:how-to-work (generated from raimisboss/agent-config shared/how-to-work.md; edit it there and run scripts/sync.mjs) -->
+## How to work
 
-Run this only when Raimis starts it by name ("run the improvement loop on X"). It isn't the default way of working.
+- **Routine work:** for a clear, low-risk fix, make the smallest complete change, verify it and run the checks. Then stop: no research, extra agents, planning documents or unrelated improvements.
+- **"Evaluate" or "review"** means findings, evidence and a recommendation. Edit only if also asked to.
+- **Parallel work:** one writer per file; agree a handover before editing another agent's file.
+- **Report:** lead with the result. Name the checks run and anything failed, skipped, pending or unmet.
 
-- **Before round 1:** agree with Raimis on one component (a page, a module, a document) and 3 to 7 pass/fail criteria that a person can check. Record them in the pull request description. If they're missing or unclear, stop and ask. No numeric scores.
-- **Hard gates:** every round keeps this repository's checks passing and breaks nothing that passed before. A round that fails a gate is reverted, not shipped.
-- **One change per round:** fix the most important failing criterion and change nothing outside it.
-- **Builder and judge:** the agent that made a change never judges it. The judge is a different model, or at least a fresh session that sees the criteria and the result but not the builder's reasoning. It reports pass or fail per criterion and names the next gap.
-- **Stop** when every criterion passes, after 3 rounds in a row that turn no criterion from fail to pass, or after 5 rounds, whichever comes first.
-- **Leftover gaps** go in the pull request description. No separate backlog file.
-<!-- END agent-config:improvement-loop -->
+### Reviews
 
-<!-- BEGIN agent-config:code-review (generated from raimisboss/agent-config shared/code-review.md; edit it there and run scripts/sync.mjs) -->
-## Pull request reviews
+Codex review status: **not switched on yet** (20 December 2026). Until Raimis confirms automatic Codex review is on and this line says so, skip the Codex steps and say in the pull request that no Codex review ran.
 
-Codex review status: **not switched on yet** (20 December 2026). Until Raimis confirms the ChatGPT Codex Connector app is installed and automatic review is on, and this line says so, skip the asking and waiting steps below and say in the pull request that no Codex review ran.
+- A model never reviews its own work. Claude builds and Codex reviews every pull request (Codex or Jules work gets a Claude review). On marking ready, comment `@codex review`.
+- **Deeper review** for sensitive data, broad effects or when asked, judged by what could break: a different model in a fresh, read-only session gets the requirement, diff and test results, not your reasoning. No reviewer available: mark it pending in the pull request.
+- Check each finding against the files. Fix every P0 or P1 or say on the pull request why not.
+- A standing-approval merge waits up to 30 minutes for Codex. No review, or a pending deeper review, means no merge: tell Raimis.
+- Jules builds only from issues Raimis labelled for it; its pull requests need Raimis's yes.
 
-- **Builder and reviewer:** a model never reviews its own pull request. Claude builds and Codex reviews. A pull request built by Codex or Jules gets a Claude review instead.
-- **Ask:** when an agent marks a pull request ready for review, it comments `@codex review`.
-- **Before merging:** an agent that may merge under Raimis's standing approval waits up to 30 minutes for the Codex review. It fixes every P0 or P1 finding or replies on the pull request saying why not, after checking each claim against the files. No review within 30 minutes means no merge: tell Raimis instead.
-- **Jules:** Jules builds only from GitHub issues Raimis has labelled for it. Its pull requests count as code changes and need Raimis's explicit yes before merging.
+### Improvement loop (only when Raimis starts it by name)
+
+- First agree one component and 3 to 7 pass/fail criteria (no scores); record them in the pull request.
+- Each round fixes the most important failing criterion only, keeps the checks passing and breaks nothing, or is reverted.
+- The judge is another model or a fresh session without the builder's reasoning; it reports pass or fail per criterion.
+- Stop when all pass, after a round with no new pass, or after 3 rounds. Leftover gaps go in the pull request.
 
 ## Code Review Rules
 
@@ -86,4 +88,4 @@ Flag these as P1. They add to this file's own rules.
 - **Invented facts:** a figure, client, testimonial, result, citation or test outcome with no source in the repository or the pull request.
 - **Approval gates:** automation that deploys, publishes, tags, releases, sends email or writes to production data with no step where Raimis approves it.
 - **Weakened checks:** a test or check skipped, deleted or loosened so that it passes.
-<!-- END agent-config:code-review -->
+<!-- END agent-config:how-to-work -->
