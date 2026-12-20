@@ -54,3 +54,16 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - The README holds the public facts: what the product does, how to install it and the current version.
 - raimisboss.com reads this changelog, the releases and the README weekly and updates its product page itself. Do not edit the website, prices or sales copy from this repository.
 <!-- END agent-config:changelog-releases -->
+
+<!-- BEGIN agent-config:improvement-loop (generated from raimisboss/agent-config shared/improvement-loop.md; edit it there and run scripts/sync.mjs) -->
+## Improvement loop (optional)
+
+Run this only when Raimis starts it by name ("run the improvement loop on X"). It isn't the default way of working.
+
+- **Before round 1:** agree with Raimis on one component (a page, a module, a document) and 3 to 7 pass/fail criteria that a person can check. Record them in the pull request description. If they're missing or unclear, stop and ask. No numeric scores.
+- **Hard gates:** every round keeps this repository's checks passing and breaks nothing that passed before. A round that fails a gate is reverted, not shipped.
+- **One change per round:** fix the most important failing criterion and change nothing outside it.
+- **Builder and judge:** the agent that made a change never judges it. The judge is a different model, or at least a fresh session that sees the criteria and the result but not the builder's reasoning. It reports pass or fail per criterion and names the next gap.
+- **Stop** when every criterion passes, after 3 rounds in a row that turn no criterion from fail to pass, or after 5 rounds, whichever comes first.
+- **Leftover gaps** go in the pull request description. No separate backlog file.
+<!-- END agent-config:improvement-loop -->
