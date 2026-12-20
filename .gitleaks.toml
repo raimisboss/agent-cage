@@ -1,0 +1,8 @@
+# Secret scan settings for .github/workflows/security.yml.
+# The tests use fake credentials on purpose to prove redaction works.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake credentials in Go test fixtures"
+paths = ['''_test\.go$''']
