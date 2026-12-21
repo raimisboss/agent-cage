@@ -61,7 +61,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - **Routine work:** for a clear, low-risk fix, make the smallest complete change, verify it and run the checks. Then stop: no research, extra agents, planning documents or unrelated improvements.
 - **"Evaluate" or "review"** means findings, evidence and a recommendation. Edit only if also asked to.
 - **Parallel work:** one writer per file; agree a handover before editing another agent's file.
-- **Report:** lead with the result. Name the checks run and anything failed, skipped, pending or unmet.
+- **Report:** lead with the result. Name the checks run and anything failed, skipped, pending or unmet. For an implementation task, cover where they apply: changes made, branch and pull request, commit SHA, checks, Codex review status and findings, outstanding issues, deployment and live verification, and decisions Raimis needs to make (Raimis, 21 December 2026).
 
 ### Reviews
 
@@ -70,6 +70,7 @@ Codex review status: **manual, through the Codex CLI** (Raimis, 21 December 2026
 - A model never reviews its own work. Claude builds and Codex reviews every pull request (Codex or Jules work gets a Claude review). On marking ready, comment `@codex review`.
 - **Deeper review** for sensitive data, broad effects or when asked, judged by what could break: a different model in a fresh, read-only session gets the requirement, diff and test results, not your reasoning. No reviewer available: mark it pending in the pull request.
 - Check each finding against the files. Fix every P0 or P1 or say on the pull request why not.
+- Never say a Codex review ran unless it did. After 2 to 3 rounds on the same change, stop and report any unresolved findings to Raimis for a decision (Raimis, 21 December 2026).
 - A standing-approval merge waits up to 30 minutes for Codex. No review, or a pending deeper review, means no merge: tell Raimis.
 - Jules builds only from issues Raimis labelled for it; its pull requests need Raimis's yes.
 
