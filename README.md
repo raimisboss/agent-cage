@@ -1,15 +1,23 @@
 # agent-cage
 
-Local-first, zero-surveillance security boundary for AI coding agents and Model Context Protocol (MCP) servers.
+A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.2.2.
 
-Instead of watching developers and uploading prompts to a cloud dashboard, `agent-cage` removes the blast radius locally:
+An AI coding agent runs with your permissions. It can read your `.env` files and SSH keys, use your tokens and connect to any host. A rule in `CLAUDE.md` or `AGENTS.md` asks it not to; `agent-cage` has the operating system enforce it, on your machine, without sending prompts or logs anywhere.
 
-- **Secret-blind workspace wrapper (`agent-cage run`):** Wrap full AI coding CLIs (`claude`, `codex`, `gemini`, scripts) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`) with read/write access limited to `--workspace` while blocking `$HOME`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, `.dev.vars` and host environment secrets.
-- **Domain-bound outbound credential proxy (`--proxy-secret`):** Instead of putting real tokens inside the child process, `agent-cage` gives the child an opaque placeholder (`cage_tok_...`) and runs an authenticated local loopback proxy with an ephemeral in-memory per-run CA that swaps the real secret ONLY inside HTTPS headers bound to the allowlisted host — with SSRF private-IP blocking, no cross-host redirects, and response scrubbing. On macOS, combining `--no-net` + `--proxy-secret` locks all kernel egress strictly to the local proxy port.
-- **Cryptographic MCP tool-schema pinning (rug-pull blocker):** Hashes every tool's full canonical JSON definition on `tools/list`. Silent mutations, duplicate tool shadowing, or covert prompt-injection payloads are blocked with a readable diff.
-- **Tool-call policy:** Enforce `--allow-tool` and `--deny-tool` glob patterns on `tools/call` before requests reach the MCP server.
-- **5-second local config auditor:** Run `agent-cage audit` to scan Claude Code, Cursor, Codex, VS Code and Antigravity configs plus repository ignore files for plaintext keys, unwrapped MCP servers and exposed `.env` files.
-- **Zero telemetry, zero external dependencies:** Pure Go standard library, single static binary, 100% local execution.
+## What sets it apart
+
+- **Find what's already exposed (`agent-cage audit`).** Scans the agent and MCP configs of Claude Code, Codex, Cursor, VS Code, Antigravity and Gemini CLI, plus repository ignore files, for plaintext keys, MCP servers running without a sandbox and `.env` files that aren't ignored.
+- **The agent never holds the real token (`--proxy-secret`).** The agent sees an opaque `cage_tok_...` placeholder. A local proxy adds the real token, kept in the OS keychain, only to HTTPS headers for the host you name, and blocks hosts you haven't allowed.
+- **MCP tool definitions are pinned (`agent-cage wrap`).** Each tool's full definition is hashed the first time a server lists it. A later change to a description (a "rug pull"), a tool that shadows another tool's name, or a known prompt-injection pattern is blocked with a readable diff.
+
+For the wider checklist, from narrowing tokens to protecting `main`, see the guide [How to give AI coding tools access safely](https://raimisboss.com/writing/ai-coding-tools-access/).
+
+## Also included
+
+- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with read and write access limited to `--workspace` and with `$HOME`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, `.dev.vars` and host environment secrets blocked. On macOS, `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
+- **Credential proxy details:** an authenticated loopback proxy with a per-run certificate authority held only in memory, private-IP (SSRF) blocking, no cross-host redirects and secrets scrubbed from responses.
+- **Tool-call policy:** `--allow-tool` and `--deny-tool` glob patterns are checked on `tools/call` before a request reaches the MCP server.
+- **Local only:** Go standard library only, no external dependencies, no telemetry; events go to a local JSONL log without secret values.
 
 ## Install
 
@@ -124,7 +132,7 @@ go test -v -race ./...
 go vet ./...
 ```
 
-## Licence & Commercial Support
+## Licence and help with a rollout
 
-- **Core CLI (`v0.1`–`v0.2`):** Open-source under the [MIT License](LICENSE).
-- **Team Governance & Rollout:** For declarative team policies, compliance attestations, or a fixed-fee AI workflow & data-boundary audit, see [raimisboss.com/agent-cage](https://raimisboss.com/agent-cage/).
+- **Licence:** the CLI is open source under the [MIT License](LICENSE).
+- **Rollout for a team:** for help setting `agent-cage` up across a team's machines, alone or together with repository controls on GitHub, see [raimisboss.com/agent-cage](https://raimisboss.com/agent-cage/).
