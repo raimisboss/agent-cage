@@ -307,8 +307,8 @@ func BuildSeatbeltProfile(cfg Config) string {
 
 	if !cfg.AllowEnvFiles {
 		b.WriteString("\n; Block reading/writing .env* and .dev.vars files unless --allow-env-files is passed\n")
-		b.WriteString("(deny file-read* (regex #\"(^|/)(\\.env(\\.[^/]+)?|\\.dev\\.vars)$\"))\n")
-		b.WriteString("(deny file-write* (regex #\"(^|/)(\\.env(\\.[^/]+)?|\\.dev\\.vars)$\"))\n")
+		fmt.Fprintf(&b, "(deny file-read* (regex #\"%s\"))\n", envFilePattern)
+		fmt.Fprintf(&b, "(deny file-write* (regex #\"%s\"))\n", envFilePattern)
 	}
 
 	return b.String()
@@ -595,6 +595,19 @@ func isUnderAnyRoot(path string, roots []string) bool {
 	return false
 }
 
+// envFilePattern is the Seatbelt regex equivalent of IsEnvFileName. Seatbelt has no
+// case-insensitive flag, so both cases are spelled out.
+const envFilePattern = `(^|/)(\.[eE][nN][vV][^/]*|\.[dD][eE][vV]\.[vV][aA][rR][sS])$`
+
+// IsEnvFileName reports whether the sandbox blocks a file with this base name by default:
+// any name starting with ".env" (.env, .env.local, .envrc, .env-production) or .dev.vars,
+// in any letter case. Templates such as .env.example are blocked too, because nothing
+// guarantees that they hold no real values.
+func IsEnvFileName(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasPrefix(lower, ".env") || lower == ".dev.vars"
+}
+
 func findSensitiveEnvFiles(roots []string, maxDepth, maxFiles int) []string {
 	var out []string
 	seen := map[string]bool{}
@@ -620,8 +633,7 @@ func findSensitiveEnvFiles(roots []string, maxDepth, maxFiles int) []string {
 				walk(full, depth+1)
 				continue
 			}
-			lower := strings.ToLower(name)
-			if lower == ".env" || lower == ".dev.vars" || strings.HasPrefix(lower, ".env.") {
+			if IsEnvFileName(name) {
 				if !seen[full] {
 					seen[full] = true
 					out = append(out, full)

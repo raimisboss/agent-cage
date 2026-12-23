@@ -3,6 +3,7 @@ package sandbox
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -63,7 +64,8 @@ func TestBuildSeatbeltProfileIncludesCredentialAndNetDenies(t *testing.T) {
 		`"/Users/dev/.ssh"`,
 		`"/Users/dev/.aws"`,
 		`"/Users/dev/Library/Application Support/Claude"`,
-		`(deny file-read* (regex #"(^|/)(\.env(\.[^/]+)?|\.dev\.vars)$"))`,
+		`(deny file-read* (regex #"` + envFilePattern + `"))`,
+		`(deny file-write* (regex #"` + envFilePattern + `"))`,
 		`"/Users/dev/work"`,
 	} {
 		if !strings.Contains(prof, want) {
@@ -234,4 +236,94 @@ func TestLiveOSSandboxBlocksSensitiveFilesAndEnv(t *testing.T) {
 	if err3 != nil || strings.TrimSpace(string(out3)) != "hello world" {
 		t.Fatalf("sandbox unexpectedly blocked reading %s (err=%v, out=%q)", publicFile, err3, string(out3))
 	}
+}
+
+// envNameCases lists base names and whether the sandbox blocks them by default.
+var envNameCases = map[string]bool{
+	".env":                true,
+	".env.local":          true,
+	".env.example":        true, // templates are blocked too
+	".envrc":              true,
+	".env-production":     true,
+	".env_staging":        true,
+	".ENV.Production":     true,
+	".dev.vars":           true,
+	".Dev.Vars":           true,
+	"env":                 false,
+	"env.ts":              false,
+	"config.env":          false,
+	"my.envrc":            false,
+	".environment.d.keep": true, // over-blocking is preferred to missing a variant
+	".editorconfig":       false,
+	".dev.varsity":        false,
+}
+
+func TestEnvFileMatchersAgree(t *testing.T) {
+	re := regexp.MustCompile(envFilePattern)
+	dir := t.TempDir()
+	for name, want := range envNameCases {
+		if got := IsEnvFileName(name); got != want {
+			t.Errorf("IsEnvFileName(%q) = %v, want %v", name, got, want)
+		}
+		if got := re.MatchString("/work/project/" + name); got != want {
+			t.Errorf("Seatbelt pattern match for %q = %v, want %v", name, got, want)
+		}
+
+		// One directory per name, because the default macOS file system ignores case.
+		sub, err := os.MkdirTemp(dir, "case")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(sub, name), []byte("dummy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(findSensitiveEnvFiles([]string{sub}, 4, 256)) == 1; got != want {
+			t.Errorf("findSensitiveEnvFiles found %q = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestLiveSandboxBlocksEnvFileVariants(t *testing.T) {
+	mode, desc := DetectCapability()
+	if mode == ModeOff {
+		t.Skipf("no native sandbox available: %s", desc)
+	}
+	home := filepath.Join(t.TempDir(), "home")
+	for name, blocked := range envNameCases {
+		project, err := os.MkdirTemp(mustMkdir(t, home), "project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(project, name)
+		if err := os.WriteFile(path, []byte("DUMMY-VALUE"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, allowEnv := range []bool{false, true} {
+			cmd, _, cleanup, err := PrepareCommand(Config{
+				Mode:          mode,
+				HomeDir:       home,
+				AllowDirs:     []string{project},
+				NoNet:         true,
+				AllowEnvFiles: allowEnv,
+			}, "/bin/cat", []string{path})
+			if err != nil {
+				t.Fatalf("PrepareCommand failed: %v", err)
+			}
+			out, runErr := cmd.CombinedOutput()
+			cleanup()
+			// Linux masks blocked files with an empty one, so check the content, not the exit code.
+			readable := strings.Contains(string(out), "DUMMY-VALUE")
+			if want := allowEnv || !blocked; readable != want {
+				t.Errorf("%s with AllowEnvFiles=%v: readable=%v, want %v (err=%v, out=%q)", name, allowEnv, readable, want, runErr, out)
+			}
+		}
+	}
+}
+
+func mustMkdir(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }

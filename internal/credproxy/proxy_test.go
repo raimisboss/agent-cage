@@ -2,6 +2,7 @@ package credproxy
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -10,9 +11,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/raimisboss/agent-cage/internal/auditlog"
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
@@ -343,5 +346,94 @@ func TestSubstituteBoundHeadersRestrictsToAuthHeadersOnly(t *testing.T) {
 	}
 	if strings.Contains(h.Get("X-Amz-Meta-Leak"), "REAL-SECRET-999") {
 		t.Fatalf("secret MUST NOT be substituted into custom metadata header: %q", h.Get("X-Amz-Meta-Leak"))
+	}
+}
+
+func TestFailedRequestsDoNotLeakURLOrSecrets(t *testing.T) {
+	const (
+		secret     = "dummy-known-secret-value-123"
+		querySeen  = "dummy-query-value"
+		pathSeen   = "dummy-path-value"
+		locationQS = "dummy-location-value"
+	)
+
+	// An upstream that answers with an invalid Location header makes Go quote it in the error.
+	upstream, upTLS := newTestUpstreamTLS(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header()["Location"] = []string{"https://other.test/" + secret + `/%zz?token="` + locationQS}
+		w.WriteHeader(http.StatusFound)
+	})
+
+	// A port that was just closed refuses connections.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	var logBuf bytes.Buffer
+	p, err := Start(Config{
+		Bindings: []Binding{
+			{EnvVar: "DOWN_TOKEN", SecretValue: secret, AllowedHost: "down.test"},
+			{EnvVar: "LOC_TOKEN", SecretValue: secret, AllowedHost: "location.test"},
+		},
+		AllowHosts:        []string{"plain.test"},
+		Audit:             auditlog.New(auditPath),
+		LogWriter:         &logBuf,
+		allowLoopback:     true,
+		upstreamTLSConfig: upTLS,
+		upstreamAddrOverride: map[string]string{
+			"down.test":     closedAddr,
+			"plain.test":    closedAddr,
+			"location.test": strings.TrimPrefix(upstream.URL, "https://"),
+		},
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Shutdown()
+
+	client := newClientThroughProxy(t, p)
+	suffix := "/" + pathSeen + "/" + secret + "?token=" + querySeen + "&again=" + secret
+	var seen strings.Builder
+	for _, tc := range []struct{ name, url, wantHost string }{
+		{"connect", "https://down.test" + suffix, "https://down.test"},
+		{"reverse route", p.ReverseProxyURL("down.test") + suffix, "https://down.test"},
+		{"plain HTTP", "http://plain.test" + suffix, "http://plain.test"},
+		{"invalid Location", "https://location.test" + suffix, "https://location.test"},
+	} {
+		c := client
+		if tc.name == "reverse route" {
+			c = upstream.Client() // *_BASE_URL clients connect to the route directly
+		}
+		resp, err := c.Get(tc.url)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), tc.wantHost) {
+			t.Errorf("%s: expected a 502 naming %s, got %d %q", tc.name, tc.wantHost, resp.StatusCode, body)
+		}
+		seen.Write(body)
+	}
+
+	auditData, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(auditData), `"detail":"Get https://`); n != 3 {
+		t.Errorf("expected 3 logged failures with a cause, got %d:\n%s", n, auditData)
+	}
+	seen.Write(auditData)
+	seen.WriteString(logBuf.String())
+	for _, leaked := range []string{secret, querySeen, pathSeen, locationQS} {
+		if strings.Contains(seen.String(), leaked) {
+			t.Errorf("failure output leaked %q:\n%s", leaked, seen.String())
+		}
 	}
 }
