@@ -4,6 +4,9 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+### Security
+- On Linux, `agent-cage wrap --allow-dir` and `--allow-write` and `agent-cage run --workspace` now also refuse a folder that contains your home folder through another mount, such as a bind mount. Before, a folder above that second path was accepted and the home folder's files were readable there. They also refuse to start if the mount table can't be checked. A home folder shared again through a different filesystem, such as `bindfs` or a network share, still isn't recognised, nor is a mount of only part of it.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
