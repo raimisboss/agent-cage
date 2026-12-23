@@ -240,8 +240,8 @@ func runAgent(args []string) int {
 			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
 			return 2
 		}
-		if home, hErr := os.UserHomeDir(); hErr == nil && filepath.Clean(absWS) == filepath.Clean(home) {
-			fmt.Fprintln(os.Stderr, "[agent-cage] refusing --workspace set to $HOME (pass a specific project directory instead)")
+		if exposesHome(absWS) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--workspace"))
 			return 2
 		}
 		finalWriteDirs = append(finalWriteDirs, absWS)
@@ -409,6 +409,18 @@ func runWrap(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-cage wrap: missing target command after `--`")
 		return 2
 	}
+	for _, dir := range allowDirs {
+		if exposesHome(dir) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--allow-dir"))
+			return 2
+		}
+	}
+	for _, dir := range allowWriteDirs {
+		if exposesHome(dir) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--allow-write"))
+			return 2
+		}
+	}
 	targetCmd := cmdArgs[0]
 	targetArgs := cmdArgs[1:]
 
@@ -568,6 +580,35 @@ func runWrap(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// exposesHome reports whether dir is the home directory or a directory that contains it.
+// It compares the directories themselves rather than their names, so symlinks and
+// different letter case don't get around it.
+func exposesHome(dir string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for p := filepath.Clean(home); ; p = filepath.Dir(p) {
+		if info, err := os.Stat(p); err == nil && os.SameFile(info, dirInfo) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
+func homeRefusal(flagName string) string {
+	return fmt.Sprintf("[agent-cage] refusing %s set to $HOME or a folder that contains it (pass a specific project directory instead)", flagName)
 }
 
 func defaultServerName(targetCmd string, targetArgs []string) string {
