@@ -26,7 +26,7 @@ import (
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
-var version = "0.2.2"
+var version = "0.3.0"
 
 type stringList []string
 
