@@ -1,6 +1,6 @@
 # agent-cage
 
-A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.3.0.
+A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.3.1.
 
 An AI coding agent runs with your permissions. It can read your `.env` files and SSH keys, use your tokens and connect to any host. A rule in `CLAUDE.md` or `AGENTS.md` asks it not to. `agent-cage` has the operating system block reads of those files and, with `--no-net`, direct network connections. It runs on your machine and doesn't send prompts or logs anywhere.
 
