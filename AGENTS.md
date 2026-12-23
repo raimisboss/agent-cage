@@ -59,6 +59,8 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 ## How to work
 
 - **Routine work:** for a clear, low-risk fix, make the smallest complete change, verify it and run the checks. Then stop: no research, extra agents, planning documents or unrelated improvements.
+- **Regression tests:** see the test fail without the fix before relying on it. Remove or revert the fix, watch the test fail for the expected reason, then restore the fix and watch it pass.
+- **Bugs:** find the cause before changing code. After three failed fixes, stop and rethink the approach with Raimis.
 - **"Evaluate" or "review"** means findings, evidence and a recommendation. Edit only if also asked to.
 - **Parallel work:** one writer per file; agree a handover before editing another agent's file.
 - **Report:** lead with the result. Name the checks run and anything failed, skipped, pending or unmet. For an implementation task, cover where they apply: changes made, branch and pull request, commit SHA, checks, Codex review status and findings, outstanding issues, deployment and live verification, and decisions Raimis needs to make (Raimis, 21 December 2026).
@@ -68,6 +70,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 Codex review status: **manual, through the Codex CLI** (Raimis, 21 December 2026). Automatic Codex review isn't switched on. When Raimis asks, Claude runs a review-only Codex review with the local Codex CLI (`codex exec`, writing only to a scratch folder) and records the findings on the pull request. Otherwise skip the Codex steps below and say in the pull request that no Codex review ran.
 
 - A model never reviews its own work. Claude builds and Codex reviews every pull request (Codex or Jules work gets a Claude review). On marking ready, comment `@codex review`.
+- **Review brief:** give Codex the requirement, exact commit, diff and test results, marked as claims to check. Ask it to list what it declined to judge, what it could not verify, and any gaps in the requirement as questions.
 - **Deeper review** for sensitive data, broad effects or when asked, judged by what could break: a different model in a fresh, read-only session gets the requirement, diff and test results, not your reasoning. No reviewer available: mark it pending in the pull request.
 - Check each finding against the files. Fix every P0 or P1 or say on the pull request why not.
 - Never say a Codex review ran unless it did. After 2 to 3 rounds on the same change, stop and report any unresolved findings to Raimis for a decision (Raimis, 21 December 2026).
