@@ -4,6 +4,8 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
 ### Security
 - On Linux, `agent-cage wrap --allow-dir` and `--allow-write` and `agent-cage run --workspace` now also refuse a folder that contains your home folder through another mount, such as a bind mount. Before, a folder above that second path was accepted and the home folder's files were readable there. They also refuse to start if the mount table can't be checked. A home folder shared again through a different filesystem, such as `bindfs` or a network share, still isn't recognised, nor is a mount of only part of it.
 
@@ -52,7 +54,8 @@ All notable user-visible changes to this project are recorded here. The format f
 ### Fixed
 - Shutdown hang, ANSI stripping, pin collisions and multi-line keychain secrets.
 
-[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raimisboss/agent-cage/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/raimisboss/agent-cage/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/raimisboss/agent-cage/compare/v0.2.0...v0.2.1
