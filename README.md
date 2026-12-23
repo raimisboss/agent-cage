@@ -67,6 +67,7 @@ agent-cage run \
 
 - **Separate settings folder:** the sandbox blocks `~/.claude`, so your usual Claude Code settings don't apply here.
 - **Claude's own token:** Claude Code holds the real one, because `--secret` passes it in. The GitHub token stays a placeholder. Don't use `--proxy-secret` for the Claude token: in v0.2.2 the proxy waits for each full response and cuts it off after two minutes.
+- **"Unable to connect to Anthropic services":** if the message names `platform.claude.com`, the sign-in in step 3 isn't finished. Complete it outside the sandbox, then run step 4 again.
 - **Blocked hosts:** messages about hosts such as `downloads.claude.ai` are expected. Add `--allow-host` only for a host you need.
 
 ## How enforcement works
