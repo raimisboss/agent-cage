@@ -31,21 +31,40 @@ go install github.com/raimisboss/agent-cage/cmd/agent-cage@latest
 
 ## Quick start
 
+This runs Claude Code on macOS with a Pro, Max, Ultra, Team or Enterprise plan. It hasn't been tested on Linux. Run the commands one at a time, because several wait for your input.
+
 ```bash
 # 1. Audit your current AI coding setup in 5 seconds
 agent-cage audit
 
-# 2. Store a token in your OS keychain (no-echo prompt; never in mcp.json)
+# 2. Create a one-year Claude token, then store it and a GitHub token in your OS keychain (no-echo prompt)
+claude setup-token
+agent-cage secret set claude-token
 agent-cage secret set github-pat
 
-# 3. Run a coding CLI in a secret-blind workspace (macOS kernel egress locked to local proxy)
+# 3. Give the sandboxed Claude Code its own settings folder. Sign in once, then type /exit
+export CLAUDE_CONFIG_DIR="$HOME/.claude-cage" CLAUDE_CODE_TMPDIR="$HOME/.claude-cage"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+claude
+
+# 4. In your project folder and the same terminal, run Claude Code in the sandbox
 agent-cage run \
   --workspace . \
   --no-net \
+  --allow-write "$CLAUDE_CONFIG_DIR" \
+  --allow-dir "$HOME/.gitconfig" \
+  --pass-env CLAUDE_CONFIG_DIR \
+  --pass-env CLAUDE_CODE_TMPDIR \
+  --secret CLAUDE_CODE_OAUTH_TOKEN=claude-token \
+  --allow-host api.anthropic.com \
   --proxy-secret GITHUB_TOKEN=github-pat@api.github.com \
   --allow-host registry.npmjs.org \
   -- claude
 ```
+
+- **Separate settings folder:** the sandbox blocks `~/.claude`, so your usual Claude Code settings don't apply here.
+- **Claude's own token:** Claude Code holds the real one, because `--secret` passes it in. The GitHub token stays a placeholder. Don't use `--proxy-secret` for the Claude token: in v0.2.2 the proxy waits for each full response and cuts it off after two minutes.
+- **Blocked hosts:** messages about hosts such as `downloads.claude.ai` are expected. Add `--allow-host` only for a host you need.
 
 ## How enforcement works
 
