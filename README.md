@@ -7,7 +7,7 @@ An AI coding agent runs with your permissions. It can read your `.env` files and
 ## What sets it apart
 
 - **Find what's already exposed (`agent-cage audit`).** Scans the agent and MCP configs of Claude Code, Codex, Cursor, VS Code, Antigravity and Gemini CLI, plus repository ignore files, for plaintext keys in MCP server entries, local MCP servers not wrapped by `agent-cage` and `.env` files in the project's top folder when no AI-tool ignore file (`.cursorignore`, `.claudeignore` or `.aiignore`) exists or one of them doesn't mention `.env`. This is a basic text check: it doesn't test whether the patterns work, and it doesn't check `.gitignore`.
-- **The agent gets a placeholder, not the real token (`--proxy-secret`).** The agent sees an opaque `cage_tok_...` value. A local proxy adds the real token, read from the OS keychain or an environment variable you name, only to HTTPS headers for the host you name, and refuses hosts you haven't allowed. On macOS, add `--no-net` so the agent can't bypass the proxy; on Linux the two can't be combined yet, so a program that ignores the proxy settings can still connect directly.
+- **The agent gets a placeholder, not the real token (`--proxy-secret`).** The agent sees an opaque `cage_tok_...` value. When a request to the host you name carries that placeholder in an authentication header, a local proxy swaps in the real token, read from the OS keychain or an environment variable you choose. It refuses hosts you haven't allowed. On macOS, add `--no-net` so the agent can't bypass the proxy; on Linux the two can't be combined yet, so a program that ignores the proxy settings can still connect directly.
 - **MCP tool definitions are pinned (`agent-cage wrap`).** Each tool's full definition, after secrets are redacted, is hashed the first time a server lists it. A later change to a description (a "rug pull"), two tools with the same name in one server's list, or a known prompt-injection pattern is blocked with a readable explanation.
 
 For the wider checklist, from narrowing tokens to protecting `main`, see the guide [How to give AI coding tools access safely](https://raimisboss.com/writing/ai-coding-tools-access/).
@@ -17,7 +17,7 @@ For the wider checklist, from narrowing tokens to protecting `main`, see the gui
 - **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.env`, `.env.*`, `.dev.vars` and host environment secrets are blocked. Similar names such as `.envrc` and `.env-production` are not blocked inside the workspace. On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
 - **Credential proxy details:** an authenticated loopback proxy with a per-run certificate authority whose private key stays in memory, private-IP (SSRF) blocking, no cross-host redirects and secrets scrubbed from the first 16 MiB of each response.
 - **Tool-call policy:** `--allow-tool` and `--deny-tool` glob patterns are checked on `tools/call` before a request reaches the MCP server.
-- **Local only:** Go standard library only, no external dependencies, no telemetry; events go to a local JSONL log. The log can contain sensitive data: a failed proxy request, for example, is logged with its full URL, including any key in it.
+- **Local only:** no third-party Go dependencies and no telemetry. On Linux it needs `bubblewrap` (`bwrap`), and `secret-tool` (libsecret) for keychain storage. Events go to a local JSONL log, which can contain sensitive data: a failed proxy request, for example, is logged with its full URL, including any key in it.
 
 ## Install
 
@@ -38,6 +38,7 @@ This runs Claude Code on macOS with a Pro, Max, Ultra, Team or Enterprise plan. 
 
 Before you start:
 
+- **Claude Code installation:** use the native version. An npm installation inside your home folder may not start, because the sandbox blocks the files it needs to read.
 - **GitHub token:** create a [fine-grained token](https://github.com/settings/personal-access-tokens) limited to the repositories and permissions the agent needs. If you don't need GitHub access, leave out `agent-cage secret set github-pat` and the `--proxy-secret` line.
 - **`~/.gitconfig`:** Git needs to read this file in the sandbox, so Claude Code can read it too. Check that it contains no passwords or tokens.
 
@@ -45,7 +46,8 @@ Before you start:
 # 1. Audit your current AI coding setup in 5 seconds
 agent-cage audit
 
-# 2. Create a one-year Claude token, then store it and a GitHub token in your OS keychain (no-echo prompt)
+# 2. Create a one-year Claude token, then store it and a GitHub token in your OS keychain.
+#    The prompt hides what you type. If you can see it, press Ctrl+C and stop
 claude setup-token
 agent-cage secret set claude-token
 agent-cage secret set github-pat
@@ -112,10 +114,13 @@ $ agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@a
 #   cat .env / ls ~/.ssh        -> PermissionError (blocked by OS sandbox)
 #   connect 1.1.1.1:443         -> OSError (direct egress blocked by Seatbelt --no-net)
 #   curl https://evil.test      -> [agent-cage] credproxy BLOCKED CONNECT to unlisted host evil.test (403)
-#   curl https://api.github.com -> real token substituted in HTTPS headers only; echoed secrets scrubbed
+#   curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user
+#                               -> placeholder swapped for the real token in the header; echoed secrets scrubbed
 ```
 
-Example MCP config entry. Replace `your-mcp-server` with the command of a server that's already installed outside your home folder: on macOS the sandbox blocks the folder `npx` downloads to.
+Example MCP config entry. Replace `your-mcp-server` with the command of a server that's already installed outside your home folder: on macOS the sandbox blocks the folder `npx` downloads to. On Linux, install it in a system folder such as `/usr/local/bin`, because the sandbox can't see `/opt` or your home folder.
+
+`--allow-dir .` gives the server the folder it starts in. Use a project folder, never your home folder: `wrap` in v0.2.2 doesn't refuse it, so your files would be readable.
 
 ```json
 {
