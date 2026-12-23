@@ -198,6 +198,16 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
+	if err := sandbox.ValidatePaths(sandbox.Config{
+		HomeDir:        home,
+		WorkDir:        *workspace,
+		AllowDirs:      allowDirs,
+		AllowWriteDirs: allowWriteDirs,
+		DenyReadDirs:   denyReadDirs,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
+		return 2
+	}
 	workDir := ""
 	if strings.TrimSpace(*workspace) != "" {
 		absWS, absErr := filepath.Abs(*workspace)
@@ -421,6 +431,16 @@ func runWrap(args []string) int {
 	home, err := homeDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := sandbox.ValidatePaths(sandbox.Config{
+		HomeDir:        home,
+		WorkDir:        *workDir,
+		AllowDirs:      allowDirs,
+		AllowWriteDirs: allowWriteDirs,
+		DenyReadDirs:   denyReadDirs,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
 		return 2
 	}
 	for _, dir := range allowDirs {

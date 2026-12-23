@@ -327,3 +327,29 @@ func mustMkdir(t *testing.T, dir string) string {
 	}
 	return dir
 }
+
+func TestValidatePathsRejectsEveryDroppedCharacter(t *testing.T) {
+	dir := t.TempDir()
+	for c := 0; c < 256; c++ {
+		p := dir + "/a" + string([]byte{byte(c)}) + "b"
+		// quoteSBPL escapes these two instead of dropping them.
+		kept := strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(quoteSBPL(p)) == `"`+p+`"`
+		if err := ValidatePaths(Config{HomeDir: dir, AllowDirs: []string{p}}); (err == nil) != kept {
+			t.Errorf("byte 0x%02x: quoteSBPL keeps it = %v, ValidatePaths error = %v", c, kept, err)
+		}
+	}
+
+	tab := dir + "/x\ty"
+	for label, cfg := range map[string]Config{
+		"home":        {HomeDir: tab},
+		"workdir":     {HomeDir: dir, WorkDir: tab},
+		"tempdir":     {HomeDir: dir, TempDir: tab},
+		"allow-dir":   {HomeDir: dir, AllowDirs: []string{tab}},
+		"allow-write": {HomeDir: dir, AllowWriteDirs: []string{tab}},
+		"deny-read":   {HomeDir: dir, DenyReadDirs: []string{tab}},
+	} {
+		if err := ValidatePaths(cfg); err == nil || !strings.Contains(err.Error(), label) {
+			t.Errorf("%s: expected an error that names it, got %v", label, err)
+		}
+	}
+}

@@ -32,7 +32,7 @@ flowchart TD
   Cmd -->|"audit"| Audit["Read-only scan of Claude, Codex TOML, Cursor,\nVS Code, Antigravity, Gemini & repo ignore files"]
   Audit --> AuditOut["Redacted findings (exit 0 clean / exit 1 --fail-on-high)"]
 
-  Cmd -->|"run / wrap"| WS{"$HOME missing, or run --workspace / wrap --allow-dir /\n--allow-write is or contains $HOME?"}
+  Cmd -->|"run / wrap"| WS{"$HOME missing or not a full path, control character in a path,\nor run --workspace / wrap --allow-dir / --allow-write\nis or contains $HOME?"}
   WS -->|"Yes"| Refuse["Fail closed (exit 2)"]
   WS -->|"No"| Prep["Resolve OS keychain secrets;\ngenerate cage_tok_ placeholder;\nstart 127.0.0.1:0 proxy + in-RAM P-256 CA"]
 

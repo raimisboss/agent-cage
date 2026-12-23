@@ -55,12 +55,35 @@ func TestExposesHome(t *testing.T) {
 	}
 }
 
+func TestExposesHomeIgnoresLetterCase(t *testing.T) {
+	parent, home, _, _, _ := homeFixture(t)
+	upper := filepath.Join(parent, "HOME")
+	if _, err := os.Stat(upper); err != nil {
+		t.Skip("this filesystem is case-sensitive")
+	}
+	if !exposesHome(home, upper) {
+		t.Fatalf("exposesHome(%q, %q) = false, want true", home, upper)
+	}
+}
+
 // Each command gets a secret that can't be resolved, which exits with 1. Exit 2 with a
 // refusal therefore shows that the check comes before secrets and the wrapped program.
 func TestCommandsRefuseHomeBeforeReadingSecrets(t *testing.T) {
 	parent, home, project, other, link := homeFixture(t)
 	t.Setenv("HOME", home)
 	const unset = "AGENT_CAGE_TEST_UNSET_SECRET"
+	t.Setenv(unset, "") // restores the original value after the test
+	if err := os.Unsetenv(unset); err != nil {
+		t.Fatal(err)
+	}
+	tabFolder := filepath.Join(other, "tab\tfolder")
+	if err := os.Mkdir(tabFolder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tabLink := filepath.Join(other, "tab-link")
+	if err := os.Symlink(tabFolder, tabLink); err != nil {
+		t.Fatal(err)
+	}
 	call := func(t *testing.T, command func([]string) int, flagName, dir string) (int, string) {
 		t.Helper()
 		var code int
@@ -90,6 +113,23 @@ func TestCommandsRefuseHomeBeforeReadingSecrets(t *testing.T) {
 				}
 			})
 		}
+		for name, dir := range map[string]string{
+			"home with a tab": home + "\t", "root with a tab": "/\t", "home with DEL": home + "\x7f", "folder with a tab": tabFolder, "link to a tab": tabLink,
+		} {
+			t.Run(c.flag+" "+name, func(t *testing.T) {
+				code, stderr := call(t, c.command, c.flag, dir)
+				if code != 2 || !strings.Contains(stderr, "contains control character") {
+					t.Fatalf("expected exit 2 and a control character message, got %d: %s", code, stderr)
+				}
+			})
+		}
+		t.Run(c.flag+" HOME with a tab", func(t *testing.T) {
+			t.Setenv("HOME", tabFolder)
+			code, stderr := call(t, c.command, c.flag, project)
+			if code != 2 || !strings.Contains(stderr, "invalid home path") {
+				t.Fatalf("expected exit 2 and a home path message, got %d: %s", code, stderr)
+			}
+		})
 		for _, dir := range []string{project, other} {
 			t.Run(c.flag+" allows "+filepath.Base(dir), func(t *testing.T) {
 				code, stderr := call(t, c.command, c.flag, dir)
