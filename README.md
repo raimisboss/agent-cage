@@ -1,6 +1,6 @@
 # agent-cage
 
-A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.2.2.
+A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.3.0.
 
 An AI coding agent runs with your permissions. It can read your `.env` files and SSH keys, use your tokens and connect to any host. A rule in `CLAUDE.md` or `AGENTS.md` asks it not to. `agent-cage` has the operating system block reads of those files and, with `--no-net`, direct network connections. It runs on your machine and doesn't send prompts or logs anywhere.
 
@@ -14,10 +14,10 @@ For the wider checklist, from narrowing tokens to protecting `main`, see the gui
 
 ## Also included
 
-- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.env`, `.env.*`, `.dev.vars` and host environment secrets are blocked. Similar names such as `.envrc` and `.env-production` are not blocked inside the workspace. On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
+- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.dev.vars`, host environment secrets and files whose names start with `.env` are blocked. That includes `.envrc`, `.env-production` and templates such as `.env.example`; on Linux, [some limits apply](#sandbox-guarantees-and-honest-limits-v03). On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
 - **Credential proxy details:** an authenticated loopback proxy with a per-run certificate authority whose private key stays in memory, private-IP (SSRF) blocking, no cross-host redirects and secrets scrubbed from the first 16 MiB of each response.
 - **Tool-call policy:** `--allow-tool` and `--deny-tool` glob patterns are checked on `tools/call` before a request reaches the MCP server.
-- **Local only:** no third-party Go dependencies and no telemetry. On Linux it needs `bubblewrap` (`bwrap`), and `secret-tool` (libsecret) for keychain storage. Events go to a local JSONL log, which can contain sensitive data: a failed proxy request, for example, is logged with its full URL, including any key in it.
+- **Local only:** no third-party Go dependencies and no telemetry. On Linux it needs `bubblewrap` (`bwrap`), and `secret-tool` (libsecret) for keychain storage. Events go to a local JSONL log, which can contain sensitive data, such as the names of hosts and tools the agent used and the text of a changed tool definition. For a failed proxy request, the log leaves out the path and query string of the URL.
 
 ## Install
 
@@ -73,7 +73,7 @@ agent-cage run \
 ```
 
 - **Separate settings folder:** the sandbox blocks `~/.claude`, so your usual Claude Code settings don't apply here.
-- **Claude's own token:** Claude Code holds the real one, because `--secret` passes it in. The GitHub token stays a placeholder. Don't use `--proxy-secret` for the Claude token: in v0.2.2 the proxy holds back each response until it's complete (or reaches 16 MiB) and stops requests after two minutes. The command above avoids both limits for Claude.
+- **Claude's own token:** Claude Code holds the real one, because `--secret` passes it in. The GitHub token stays a placeholder. Don't use `--proxy-secret` for the Claude token: the proxy holds back each response until it's complete (or reaches 16 MiB) and stops requests after two minutes. The command above avoids both limits for Claude.
 - **"Unable to connect to Anthropic services":** if the message names `platform.claude.com`, the sign-in in step 3 usually isn't finished. The sandbox doesn't allow that host. Complete the sign-in outside the sandbox, then run step 4 again.
 - **Blocked hosts:** messages about hosts such as `downloads.claude.ai` are expected. Add `--allow-host` only for a host you need.
 
@@ -120,7 +120,7 @@ $ agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@a
 
 Example MCP config entry. Replace `your-mcp-server` with the command of a server that's already installed outside your home folder: on macOS the sandbox blocks the folder `npx` downloads to. On Linux, install it in a system folder such as `/usr/local/bin`, because the sandbox can't see `/opt` or your home folder.
 
-`--allow-dir .` gives the server the folder it starts in. Use a project folder, never your home folder: `wrap` in v0.2.2 doesn't refuse it, so your files would be readable.
+`--allow-dir .` gives the server the folder it starts in. Use a project folder: `wrap` refuses to start if the folder is your home folder or contains it. If your MCP client starts servers in the home folder, replace `.` with the full path of a project folder.
 
 ```json
 {
@@ -152,10 +152,10 @@ Example MCP config entry. Replace `your-mcp-server` with the command of a server
 | `agent-cage pin list\|show\|reset <server>` | Inspect or reset pinned MCP tool-schema hashes |
 | `agent-cage version` | Print version and platform sandbox capability |
 
-## Sandbox guarantees and honest limits (v0.2)
+## Sandbox guarantees and honest limits (v0.3)
 
-- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths and `.env` / `.env.*` / `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
-- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths and `.env` / `.env.*` / `.dev.vars` files, and `--unshare-net` when `--no-net` is set. These environment files are found when the sandbox starts, up to four folders deep and 256 files; `node_modules`, `vendor` and `.git` are skipped. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed).
+- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths, `.env*` and `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
+- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths, `.env*` and `.dev.vars` files, and `--unshare-net` when `--no-net` is set. These environment files are found when the sandbox starts, up to four folders deep and 256 files; `node_modules`, `vendor` and `.git` are skipped. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed).
 - **Architecture & threat model:** See [docs/V02_ARCHITECTURE.md](docs/V02_ARCHITECTURE.md).
 
 ## Development

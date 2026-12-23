@@ -4,6 +4,8 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
 ### Added
 - Mermaid flowcharts of the enforcement paths in `docs/`, checked against the code.
 - CI smoke test with a synthetic fixture on Linux and macOS.
@@ -47,7 +49,8 @@ All notable user-visible changes to this project are recorded here. The format f
 ### Fixed
 - Shutdown hang, ANSI stripping, pin collisions and multi-line keychain secrets.
 
-[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/raimisboss/agent-cage/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/raimisboss/agent-cage/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/raimisboss/agent-cage/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/raimisboss/agent-cage/compare/v0.1.0...v0.2.0
