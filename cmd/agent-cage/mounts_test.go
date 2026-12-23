@@ -48,6 +48,48 @@ func TestReachesHome(t *testing.T) {
 	}
 }
 
+func TestLocateFailsClosed(t *testing.T) {
+	mounts := []mount{{id: "23", device: "8:1", root: "/home/me", point: "/srv/a"}}
+	got, err := locate(mounts, folderRef{resolved: "/srv/a/x", missing: "new", mountID: "23"})
+	if want := (location{"/srv/a/x/new", "8:1", "/home/me/x/new"}); err != nil || got != want {
+		t.Fatalf("locate = %+v, %v, want %+v", got, err, want)
+	}
+	for name, ref := range map[string]folderRef{
+		"unknown mount": {resolved: "/srv/a", mountID: "99"},
+		"moved mount":   {resolved: "/srv/b", mountID: "23"},
+	} {
+		if _, err := locate(mounts, ref); err == nil {
+			t.Errorf("%s: expected an error", name)
+		}
+	}
+}
+
+func TestOpenFolderRejectsDanglingSymlink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(link+"-missing", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, link + "/project"} {
+		if _, err := openFolder(p); err == nil || !strings.Contains(err.Error(), "symlink to a missing folder") {
+			t.Errorf("openFolder(%q) = %v, want a symlink error", p, err)
+		}
+	}
+}
+
+func TestUnescapeMount(t *testing.T) {
+	for in, want := range map[string]string{
+		`/a\040b\011c\012d`: "/a b\tc\nd",
+		`/a\134040`:         `/a\040`,
+		`/a\400`:            `/a\400`,
+		`/a\04`:             `/a\04`,
+		`/a\`:               `/a\`,
+	} {
+		if got := unescapeMount(in); got != want {
+			t.Errorf("unescapeMount(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 const mountTestEnv = "AGENT_CAGE_TEST_MOUNT_ROOT"
 
 // TestCommandsRefuseHomeAtSecondPath uses real mounts. It runs this test binary again inside
@@ -73,6 +115,9 @@ func TestCommandsRefuseHomeAtSecondPath(t *testing.T) {
 		return p
 	}
 	dir("users", "me", "project")
+	if err := os.Symlink(filepath.Join(root, "direct"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(bwrap, "--dev-bind", "/", "/",
 		"--bind", filepath.Join(root, "users", "me"), dir("direct", "my home"),
 		"--bind", filepath.Join(root, "users"), dir("parent", "users"),
@@ -89,6 +134,16 @@ func TestCommandsRefuseHomeAtSecondPath(t *testing.T) {
 func checkSecondPaths(t *testing.T, root string) {
 	t.Setenv("HOME", filepath.Join(root, "users", "me"))
 	const unset = "AGENT_CAGE_TEST_UNSET_SECRET"
+	t.Setenv(unset, "") // restores the original value after the test
+	if err := os.Unsetenv(unset); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("missing home", func(t *testing.T) {
+		exposed, err := mountExposesHome(filepath.Join(root, "users", "new"), filepath.Join(root, "parent"))
+		if err != nil || !exposed {
+			t.Fatalf("mountExposesHome = %v, %v, want true", exposed, err)
+		}
+	})
 	for _, c := range []struct {
 		flag    string
 		command func([]string) int
@@ -103,6 +158,7 @@ func checkSecondPaths(t *testing.T, root string) {
 			"parent/users/me":         true,
 			"parent/users":            true,
 			"parent":                  true,
+			"link":                    true,
 			"direct/my home/project":  false,
 			"parent/users/me/project": false,
 			"work":                    false,

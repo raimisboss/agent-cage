@@ -33,6 +33,15 @@ func mountExposesHome(home, dir string) (bool, error) {
 	if runtime.GOOS != "linux" {
 		return false, nil
 	}
+	// Open both folders before reading the mount table, because opening one can automount it.
+	homeRef, err := openFolder(home)
+	if err != nil {
+		return false, err
+	}
+	dirRef, err := openFolder(dir)
+	if err != nil {
+		return false, err
+	}
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return false, err
@@ -41,11 +50,11 @@ func mountExposesHome(home, dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	homeLoc, err := locate(mounts, home)
+	homeLoc, err := locate(mounts, homeRef)
 	if err != nil {
 		return false, err
 	}
-	dirLoc, err := locate(mounts, dir)
+	dirLoc, err := locate(mounts, dirRef)
 	if err != nil {
 		return false, err
 	}
@@ -78,41 +87,57 @@ func contains(dir, path string) bool {
 	return dir == "/" || path == dir || strings.HasPrefix(path, dir+"/")
 }
 
-// locate finds p in the mount table. If p doesn't exist, it uses the nearest existing parent.
-func locate(mounts []mount, p string) (location, error) {
+// folderRef is a folder's resolved path, or that of its nearest existing parent.
+type folderRef struct {
+	resolved string
+	missing  string // the part of the path that doesn't exist
+	mountID  string
+}
+
+func openFolder(p string) (folderRef, error) {
 	abs, err := filepath.Abs(p)
 	if err != nil {
-		return location{}, err
+		return folderRef{}, err
 	}
 	missing := ""
 	resolved, err := filepath.EvalSymlinks(abs)
 	for errors.Is(err, fs.ErrNotExist) && abs != "/" {
+		if _, lerr := os.Lstat(abs); lerr == nil {
+			return folderRef{}, fmt.Errorf("%s is a symlink to a missing folder", abs)
+		}
 		missing = filepath.Join(filepath.Base(abs), missing)
 		abs = filepath.Dir(abs)
 		resolved, err = filepath.EvalSymlinks(abs)
 	}
 	if err != nil {
-		return location{}, err
+		return folderRef{}, err
 	}
 	id, err := mountID(resolved)
 	if err != nil {
-		return location{}, err
+		return folderRef{}, err
 	}
+	return folderRef{resolved: resolved, missing: missing, mountID: id}, nil
+}
+
+func locate(mounts []mount, ref folderRef) (location, error) {
 	for _, m := range mounts {
-		if m.id != id {
+		if m.id != ref.mountID {
 			continue
 		}
-		rel, err := filepath.Rel(m.point, resolved)
+		if !contains(m.point, ref.resolved) {
+			return location{}, fmt.Errorf("mount %s moved during the check", m.id)
+		}
+		rel, err := filepath.Rel(m.point, ref.resolved)
 		if err != nil {
 			return location{}, err
 		}
 		return location{
-			path:   filepath.Join(resolved, missing),
+			path:   filepath.Join(ref.resolved, ref.missing),
 			device: m.device,
-			inFS:   filepath.Join(m.root, rel, missing),
+			inFS:   filepath.Join(m.root, rel, ref.missing),
 		}, nil
 	}
-	return location{}, fmt.Errorf("mount %s is not in the mount table", id)
+	return location{}, fmt.Errorf("mount %s is not in the mount table", ref.mountID)
 }
 
 // mountID asks the kernel which mount p is on. Matching p against the mount points instead
