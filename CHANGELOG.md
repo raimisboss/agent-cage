@@ -8,6 +8,14 @@ All notable user-visible changes to this project are recorded here. The format f
 - Mermaid flowcharts of the enforcement paths in `docs/`, checked against the code.
 - CI smoke test with a synthetic fixture on Linux and macOS.
 
+### Changed
+- The `agent-cage --help` example uses `your-mcp-server` instead of an archived npm package that could not start inside the macOS sandbox.
+
+### Security
+- The sandbox now blocks every file whose name starts with `.env`, including `.envrc` and `.env-production`, which were readable before. `--allow-env-files` still turns this off. Templates such as `.env.example` stay blocked. `agent-cage audit` reports the same names, except templates. On Linux, the sandbox hides only the files it finds at start, up to four folders deep and 256 files, and skips `.git`, `node_modules` and `vendor`.
+- When the credential proxy can't complete a request to an upstream host, the error in the local audit log and in the reply to the wrapped process no longer includes the path or query string of the requested URL, or of an invalid redirect URL. Known secrets of six characters or more are redacted from it.
+- The credential proxy no longer passes on the upstream host's HTTP status text, which could repeat a secret. It sends the standard text for the status code instead.
+
 ## [0.2.2] - 2026-12-14
 
 ### Fixed

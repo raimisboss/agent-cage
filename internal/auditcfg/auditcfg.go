@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/raimisboss/agent-cage/internal/sandbox"
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
@@ -798,15 +799,16 @@ func auditRepoIgnoreFiles(projectDir string, rep *Report) {
 	}
 }
 
+// isSensitiveProjectFile matches the env files the sandbox blocks, except templates such as
+// .env.example, which are normally committed and would only add noise to the report.
 func isSensitiveProjectFile(name string) bool {
 	lower := strings.ToLower(name)
-	if lower == ".env" || lower == ".dev.vars" {
-		return true
-	}
-	if strings.HasPrefix(lower, ".env.") {
-		for _, safeSuffix := range []string{".example", ".sample", ".template", ".dist"} {
-			if strings.HasSuffix(lower, safeSuffix) {
-				return false
+	if sandbox.IsEnvFileName(name) {
+		for _, word := range []string{"example", "sample", "template", "dist"} {
+			for _, sep := range []string{".", "-", "_"} {
+				if strings.HasSuffix(lower, sep+word) {
+					return false
+				}
 			}
 		}
 		return true

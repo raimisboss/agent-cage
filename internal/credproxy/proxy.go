@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,7 +550,7 @@ func (p *Proxy) handlePlainHTTPProxy(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
-		http.Error(w, "agent-cage credproxy: "+err.Error(), status)
+		http.Error(w, "agent-cage credproxy: "+p.upstreamErrorText(err), status)
 		return
 	}
 	defer resp.Body.Close()
@@ -607,8 +608,8 @@ func (p *Proxy) handleReverseRoute(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
-		p.logAudit("credproxy_route", "error", err.Error(), map[string]string{"host": targetHost})
-		http.Error(w, "agent-cage credproxy: "+err.Error(), status)
+		p.logAudit("credproxy_route", "error", p.upstreamErrorText(err), map[string]string{"host": targetHost})
+		http.Error(w, "agent-cage credproxy: "+p.upstreamErrorText(err), status)
 		return
 	}
 	defer resp.Body.Close()
@@ -656,8 +657,9 @@ func (p *Proxy) forwardToBoundHost(clientConn net.Conn, req *http.Request, targe
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
-		p.logAudit("credproxy_request", "blocked", err.Error(), map[string]string{"host": targetHost})
-		_ = writeSimpleHTTPResponse(clientConn, status, "agent-cage credproxy: "+err.Error())
+		errText := p.upstreamErrorText(err)
+		p.logAudit("credproxy_request", "blocked", errText, map[string]string{"host": targetHost})
+		_ = writeSimpleHTTPResponse(clientConn, status, "agent-cage credproxy: "+errText)
 		return status, false
 	}
 	defer resp.Body.Close()
@@ -721,6 +723,9 @@ func (p *Proxy) scrubResponse(resp *http.Response) *http.Response {
 	out := new(http.Response)
 	*out = *resp
 	out.Header = resp.Header.Clone()
+	// Drop the upstream's status text, which can echo a secret. Response.Write then uses the
+	// standard text for the code, or "status code N" if there is none.
+	out.Status = ""
 
 	// Redact response header values.
 	for k, vals := range out.Header {
@@ -792,6 +797,28 @@ func (p *Proxy) writeRedactedResponseToWriter(w http.ResponseWriter, resp *http.
 	if scrubbed.Body != nil {
 		_, _ = io.Copy(w, scrubbed.Body)
 	}
+}
+
+// quotedText matches a quoted string, up to the end of the text if it isn't closed. Go's HTTP
+// errors quote the data they received, such as an invalid Location URL, and escape inner quotes.
+var quotedText = regexp.MustCompile(`"(?:\\.|[^"\\])*"?`)
+
+// upstreamErrorText describes a failed upstream request for the audit log and the child.
+// It names only the scheme and host of the requested URL, because query strings and paths
+// can both carry credentials. In the cause it omits quoted text, which can repeat data sent by
+// the upstream host, and redacts known secrets.
+func (p *Proxy) upstreamErrorText(err error) string {
+	prefix := ""
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		prefix = urlErr.Op + " request failed: "
+		if u, parseErr := url.Parse(urlErr.URL); parseErr == nil && u.Host != "" {
+			prefix = fmt.Sprintf("%s %s://%s: ", urlErr.Op, u.Scheme, u.Host)
+		}
+		err = urlErr.Err
+	}
+	clean, _ := p.redactor.Redact(err.Error())
+	return prefix + quotedText.ReplaceAllString(clean, "[omitted]")
 }
 
 func writeSimpleHTTPResponse(w io.Writer, status int, msg string) error {

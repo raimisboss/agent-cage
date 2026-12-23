@@ -166,3 +166,26 @@ func TestShellQuoteProtectsAgainstCommandInjectionInFixSuggestions(t *testing.T)
 		t.Fatalf("expected ANSI/control chars stripped, got %q", clean)
 	}
 }
+
+func TestIsSensitiveProjectFile(t *testing.T) {
+	for name, want := range map[string]bool{
+		".env":             true,
+		".env.staging":     true,
+		".envrc":           true,
+		".env-production":  true,
+		".ENV_LOCAL":       true,
+		".dev.vars":        true,
+		"server.key":       true,
+		".env.example":     false,
+		".env-example":     false,
+		".env_sample":      false,
+		".envrc.template":  false,
+		".env.dist":        false,
+		"env.ts":           false,
+		"environment.yaml": false,
+	} {
+		if got := isSensitiveProjectFile(name); got != want {
+			t.Errorf("isSensitiveProjectFile(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

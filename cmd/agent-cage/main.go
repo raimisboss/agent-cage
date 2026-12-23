@@ -87,7 +87,7 @@ Examples:
   agent-cage audit
   agent-cage secret set github-pat
   agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com -- claude
-  agent-cage wrap --name github --allow-dir . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com --deny-tool "delete_*" -- npx -y @modelcontextprotocol/server-github
+  agent-cage wrap --name github --allow-dir . --no-net --proxy-secret GITHUB_TOKEN=github-pat@api.github.com --deny-tool "delete_*" -- your-mcp-server
 `)
 }
 
