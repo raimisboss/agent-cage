@@ -595,9 +595,9 @@ func isUnderAnyRoot(path string, roots []string) bool {
 	return false
 }
 
-// envFilePattern is the Seatbelt regex equivalent of IsEnvFileName. Seatbelt has no
-// case-insensitive flag, so both cases are spelled out.
-const envFilePattern = `(^|/)(\.[eE][nN][vV][^/]*|\.[dD][eE][vV]\.[vV][aA][rR][sS])$`
+// envFilePattern is the Seatbelt regex equivalent of IsEnvFileName. Seatbelt ignored letter
+// case when tested on macOS 27; TestLiveSandboxBlocksEnvFileVariants covers upper-case names.
+const envFilePattern = `(^|/)(\.env[^/]*|\.dev\.vars)$`
 
 // IsEnvFileName reports whether the sandbox blocks a file with this base name by default:
 // any name starting with ".env" (.env, .env.local, .envrc, .env-production) or .dev.vars,

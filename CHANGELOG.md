@@ -13,7 +13,6 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ### Security
 - The sandbox now blocks every file whose name starts with `.env`, including `.envrc` and `.env-production`, which were readable before. `--allow-env-files` still turns this off. Templates such as `.env.example` stay blocked. `agent-cage audit` reports the same names, except templates.
-- On macOS, `.env*` and `.dev.vars` files are now blocked whatever their letter case, as on Linux.
 - Errors from failed credential proxy requests no longer include the URL path or query string, and known secrets are redacted, both in the local audit log and in the response to the wrapped process.
 
 ## [0.2.2] - 2026-12-14

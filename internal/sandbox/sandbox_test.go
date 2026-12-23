@@ -259,7 +259,7 @@ var envNameCases = map[string]bool{
 }
 
 func TestEnvFileMatchersAgree(t *testing.T) {
-	re := regexp.MustCompile(envFilePattern)
+	re := regexp.MustCompile("(?i)" + envFilePattern) // Seatbelt ignores letter case
 	dir := t.TempDir()
 	for name, want := range envNameCases {
 		if got := IsEnvFileName(name); got != want {
