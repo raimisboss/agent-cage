@@ -1,15 +1,23 @@
 # agent-cage
 
-Local-first, zero-surveillance security boundary for AI coding agents and Model Context Protocol (MCP) servers.
+A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.2.2.
 
-Instead of watching developers and uploading prompts to a cloud dashboard, `agent-cage` removes the blast radius locally:
+An AI coding agent runs with your permissions. It can read your `.env` files and SSH keys, use your tokens and connect to any host. A rule in `CLAUDE.md` or `AGENTS.md` asks it not to. `agent-cage` has the operating system block reads of those files and, with `--no-net`, direct network connections. It runs on your machine and doesn't send prompts or logs anywhere.
 
-- **Secret-blind workspace wrapper (`agent-cage run`):** Wrap full AI coding CLIs (`claude`, `codex`, `gemini`, scripts) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`) with read/write access limited to `--workspace` while blocking `$HOME`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `.env*`, `.dev.vars` and host environment secrets.
-- **Domain-bound outbound credential proxy (`--proxy-secret`):** Instead of putting real tokens inside the child process, `agent-cage` gives the child an opaque placeholder (`cage_tok_...`) and runs an authenticated local loopback proxy with an ephemeral in-memory per-run CA that swaps the real secret ONLY inside HTTPS headers bound to the allowlisted host — with SSRF private-IP blocking, no cross-host redirects, and response scrubbing. On macOS, combining `--no-net` + `--proxy-secret` locks all kernel egress strictly to the local proxy port.
-- **Cryptographic MCP tool-schema pinning (rug-pull blocker):** Hashes every tool's full canonical JSON definition on `tools/list`. Silent mutations, duplicate tool shadowing, or covert prompt-injection payloads are blocked with a readable diff.
-- **Tool-call policy:** Enforce `--allow-tool` and `--deny-tool` glob patterns on `tools/call` before requests reach the MCP server.
-- **5-second local config auditor:** Run `agent-cage audit` to scan Claude Code, Cursor, Codex, VS Code and Antigravity configs plus repository ignore files for plaintext keys, unwrapped MCP servers and exposed `.env` files.
-- **Zero telemetry, zero external dependencies:** Pure Go standard library, single static binary, 100% local execution.
+## What sets it apart
+
+- **Find what's already exposed (`agent-cage audit`).** Scans the agent and MCP configs of Claude Code, Codex, Cursor, VS Code, Antigravity and Gemini CLI, plus repository ignore files, for plaintext keys in MCP server entries, local MCP servers not wrapped by `agent-cage` and `.env` files in the project's top folder when no AI-tool ignore file (`.cursorignore`, `.claudeignore` or `.aiignore`) exists or one of them doesn't mention `.env`. This is a basic text check: it doesn't test whether the patterns work, and it doesn't check `.gitignore`.
+- **The agent gets a placeholder, not the real token (`--proxy-secret`).** The agent sees an opaque `cage_tok_...` value. When a request to the host you name carries that placeholder in an authentication header, a local proxy swaps in the real token, read from the OS keychain or an environment variable you choose. It refuses hosts you haven't allowed. On macOS, add `--no-net` so the agent can't bypass the proxy; on Linux the two can't be combined yet, so a program that ignores the proxy settings can still connect directly.
+- **MCP tool definitions are pinned (`agent-cage wrap`).** Each tool's full definition, after secrets are redacted, is hashed the first time a server lists it. A later change to a description (a "rug pull"), two tools with the same name in one server's list, or a known prompt-injection pattern is blocked with a readable explanation.
+
+For the wider checklist, from narrowing tokens to protecting `main`, see the guide [How to give AI coding tools access safely](https://raimisboss.com/writing/ai-coding-tools-access/).
+
+## Also included
+
+- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.env`, `.env.*`, `.dev.vars` and host environment secrets are blocked. Similar names such as `.envrc` and `.env-production` are not blocked inside the workspace. On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
+- **Credential proxy details:** an authenticated loopback proxy with a per-run certificate authority whose private key stays in memory, private-IP (SSRF) blocking, no cross-host redirects and secrets scrubbed from the first 16 MiB of each response.
+- **Tool-call policy:** `--allow-tool` and `--deny-tool` glob patterns are checked on `tools/call` before a request reaches the MCP server.
+- **Local only:** no third-party Go dependencies and no telemetry. On Linux it needs `bubblewrap` (`bwrap`), and `secret-tool` (libsecret) for keychain storage. Events go to a local JSONL log, which can contain sensitive data: a failed proxy request, for example, is logged with its full URL, including any key in it.
 
 ## Install
 
@@ -17,37 +25,67 @@ Instead of watching developers and uploading prompts to a cloud dashboard, `agen
 # Install with Go 1.24+
 go install github.com/raimisboss/agent-cage/cmd/agent-cage@latest
 
+# If your terminal says "command not found: agent-cage", add Go's install folder to your PATH (zsh, the macOS default)
+echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+
 # Or download a prebuilt static binary (macOS arm64/amd64, Linux amd64/arm64)
 # https://github.com/raimisboss/agent-cage/releases/latest
 ```
 
 ## Quick start
 
+This runs Claude Code on macOS with a Pro, Max, Ultra, Team or Enterprise plan. It hasn't been tested on Linux. Run the commands one at a time, because several wait for your input.
+
+Before you start:
+
+- **Claude Code installation:** use the native version. An npm installation inside your home folder may not start, because the sandbox blocks the files it needs to read.
+- **GitHub token:** create a [fine-grained token](https://github.com/settings/personal-access-tokens) limited to the repositories and permissions the agent needs. If you don't need GitHub access, leave out `agent-cage secret set github-pat` and the `--proxy-secret` line.
+- **`~/.gitconfig`:** Git needs to read this file in the sandbox, so Claude Code can read it too. Check that it contains no passwords or tokens.
+
 ```bash
 # 1. Audit your current AI coding setup in 5 seconds
 agent-cage audit
 
-# 2. Store a token in your OS keychain (no-echo prompt; never in mcp.json)
+# 2. Create a one-year Claude token, then store it and a GitHub token in your OS keychain.
+#    The prompt hides what you type. If you can see it, press Ctrl+C and stop
+claude setup-token
+agent-cage secret set claude-token
 agent-cage secret set github-pat
 
-# 3. Run a coding CLI in a secret-blind workspace (macOS kernel egress locked to local proxy)
+# 3. Give the sandboxed Claude Code its own settings folder. Sign in once, then type /exit
+export CLAUDE_CONFIG_DIR="$HOME/.claude-cage" CLAUDE_CODE_TMPDIR="$HOME/.claude-cage"
+mkdir -p "$CLAUDE_CONFIG_DIR"
+claude
+
+# 4. In your project folder and the same terminal, run Claude Code in the sandbox
 agent-cage run \
   --workspace . \
   --no-net \
+  --allow-write "$CLAUDE_CONFIG_DIR" \
+  --allow-dir "$HOME/.gitconfig" \
+  --pass-env CLAUDE_CONFIG_DIR \
+  --pass-env CLAUDE_CODE_TMPDIR \
+  --secret CLAUDE_CODE_OAUTH_TOKEN=claude-token \
+  --allow-host api.anthropic.com \
   --proxy-secret GITHUB_TOKEN=github-pat@api.github.com \
   --allow-host registry.npmjs.org \
   -- claude
 ```
+
+- **Separate settings folder:** the sandbox blocks `~/.claude`, so your usual Claude Code settings don't apply here.
+- **Claude's own token:** Claude Code holds the real one, because `--secret` passes it in. The GitHub token stays a placeholder. Don't use `--proxy-secret` for the Claude token: in v0.2.2 the proxy holds back each response until it's complete (or reaches 16 MiB) and stops requests after two minutes. The command above avoids both limits for Claude.
+- **"Unable to connect to Anthropic services":** if the message names `platform.claude.com`, the sign-in in step 3 usually isn't finished. The sandbox doesn't allow that host. Complete the sign-in outside the sandbox, then run step 4 again.
+- **Blocked hosts:** messages about hosts such as `downloads.claude.ai` are expected. Add `--allow-host` only for a host you need.
 
 ## How enforcement works
 
 ```mermaid
 flowchart LR
   CLI["agent-cage run / wrap"] --> OS{"OS sandbox"}
-  OS -->|"macOS Seatbelt"| MAC["Workspace RW only; $HOME/.env/.ssh denied; --no-net locks egress to 127.0.0.1:port"]
+  OS -->|"macOS Seatbelt"| MAC["Writes: workspace + --allow-write; $HOME/.env/.ssh denied; --no-net locks egress to 127.0.0.1:port"]
   OS -->|"Linux bubblewrap"| LIN["Isolated tmpfs $HOME; .env masked; --no-net + --proxy-secret fails closed"]
 
-  MAC --> CHILD["Sandboxed CLI or MCP server\n(holds cage_tok_... placeholder only)"]
+  MAC --> CHILD["Sandboxed CLI or MCP server\n(--proxy-secret: cage_tok_... placeholder; --secret: real value)"]
   LIN --> CHILD
 
   CHILD -->|"HTTPS_PROXY / CONNECT"| CP{"credproxy\nProxy-Auth -> Allowlist -> Port 443"}
@@ -76,10 +114,13 @@ $ agent-cage run --workspace . --no-net --proxy-secret GITHUB_TOKEN=github-pat@a
 #   cat .env / ls ~/.ssh        -> PermissionError (blocked by OS sandbox)
 #   connect 1.1.1.1:443         -> OSError (direct egress blocked by Seatbelt --no-net)
 #   curl https://evil.test      -> [agent-cage] credproxy BLOCKED CONNECT to unlisted host evil.test (403)
-#   curl https://api.github.com -> real token substituted in HTTPS headers only; echoed secrets scrubbed
+#   curl -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/user
+#                               -> placeholder swapped for the real token in the header; echoed secrets scrubbed
 ```
 
-Example MCP config entry:
+Example MCP config entry. Replace `your-mcp-server` with the command of a server that's already installed outside your home folder: on macOS the sandbox blocks the folder `npx` downloads to. On Linux, install it in a system folder such as `/usr/local/bin`, because the sandbox can't see `/opt` or your home folder.
+
+`--allow-dir .` gives the server the folder it starts in. Use a project folder, never your home folder: `wrap` in v0.2.2 doesn't refuse it, so your files would be readable.
 
 ```json
 {
@@ -93,7 +134,7 @@ Example MCP config entry:
         "--secret", "GITHUB_TOKEN=github-pat",
         "--deny-tool", "delete_*",
         "--",
-        "npx", "-y", "@modelcontextprotocol/server-github"
+        "your-mcp-server"
       ]
     }
   }
@@ -113,8 +154,8 @@ Example MCP config entry:
 
 ## Sandbox guarantees and honest limits (v0.2)
 
-- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths and `.env*` / `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
-- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths and `.env*` / `.dev.vars` files, and `--unshare-net` when `--no-net` is set. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed).
+- **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths and `.env` / `.env.*` / `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
+- **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths and `.env` / `.env.*` / `.dev.vars` files, and `--unshare-net` when `--no-net` is set. These environment files are found when the sandbox starts, up to four folders deep and 256 files; `node_modules`, `vendor` and `.git` are skipped. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed).
 - **Architecture & threat model:** See [docs/V02_ARCHITECTURE.md](docs/V02_ARCHITECTURE.md).
 
 ## Development
@@ -124,7 +165,7 @@ go test -v -race ./...
 go vet ./...
 ```
 
-## Licence & Commercial Support
+## Licence and help with a rollout
 
-- **Core CLI (`v0.1`–`v0.2`):** Open-source under the [MIT License](LICENSE).
-- **Team Governance & Rollout:** For declarative team policies, compliance attestations, or a fixed-fee AI workflow & data-boundary audit, see [raimisboss.com/agent-cage](https://raimisboss.com/agent-cage/).
+- **Licence:** the CLI is open source under the [MIT License](LICENSE).
+- **Rollout for a team:** for help setting `agent-cage` up across a team's machines, alone or together with repository controls on GitHub, see [raimisboss.com/agent-cage](https://raimisboss.com/agent-cage/).
