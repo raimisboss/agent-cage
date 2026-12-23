@@ -355,11 +355,12 @@ func TestFailedRequestsDoNotLeakURLOrSecrets(t *testing.T) {
 		querySeen  = "dummy-query-value"
 		pathSeen   = "dummy-path-value"
 		locationQS = "dummy-location-value"
+		locPath    = "dummy-location-path" // not a bound secret, so redaction alone would miss it
 	)
 
 	// An upstream that answers with an invalid Location header makes Go quote it in the error.
 	upstream, upTLS := newTestUpstreamTLS(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header()["Location"] = []string{"https://other.test/" + secret + `/%zz?token="` + locationQS}
+		w.Header()["Location"] = []string{"https://other.test/" + locPath + "/" + secret + `/%zz?token="` + locationQS}
 		w.WriteHeader(http.StatusFound)
 	})
 
@@ -431,9 +432,101 @@ func TestFailedRequestsDoNotLeakURLOrSecrets(t *testing.T) {
 	}
 	seen.Write(auditData)
 	seen.WriteString(logBuf.String())
-	for _, leaked := range []string{secret, querySeen, pathSeen, locationQS} {
+	for _, cause := range []string{"connection refused", "failed to parse Location header"} {
+		if !strings.Contains(string(auditData), cause) {
+			t.Errorf("expected the log to keep the cause %q:\n%s", cause, auditData)
+		}
+	}
+	for _, leaked := range []string{secret, querySeen, pathSeen, locationQS, locPath} {
 		if strings.Contains(seen.String(), leaked) {
 			t.Errorf("failure output leaked %q:\n%s", leaked, seen.String())
 		}
 	}
+}
+
+func TestUpstreamStatusTextIsNotPassedOn(t *testing.T) {
+	const secret = "dummy-known-secret-value-123"
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		code := strings.TrimPrefix(r.URL.Path, "/")
+		length := "Content-Length: 0\r\n"
+		if code == "204" {
+			length = ""
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 "+code+" Bad "+secret+"\r\n"+length+"Connection: close\r\n\r\n")
+	}
+	upstream, upTLS := newTestUpstreamTLS(t, handler)
+	plain := httptest.NewServer(http.HandlerFunc(handler))
+	defer plain.Close()
+
+	p, err := Start(Config{
+		Bindings:          []Binding{{EnvVar: "TOKEN", SecretValue: secret, AllowedHost: "bound.test"}},
+		AllowHosts:        []string{"plain.test"},
+		allowLoopback:     true,
+		upstreamTLSConfig: upTLS,
+		upstreamAddrOverride: map[string]string{
+			"bound.test": strings.TrimPrefix(upstream.URL, "https://"),
+			"plain.test": strings.TrimPrefix(plain.URL, "http://"),
+		},
+	}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Shutdown()
+	client := newClientThroughProxy(t, p)
+
+	for code, want := range map[string]string{
+		"400": "400 Bad Request",
+		"204": "204 No Content", // has no body, so scrubResponse returns early
+		"599": "599 status code 599",
+	} {
+		if got := rawConnectStatusLine(t, p, client, "bound.test", "/"+code); got != "HTTP/1.1 "+want {
+			t.Errorf("CONNECT: status line %q, want %q", got, "HTTP/1.1 "+want)
+		}
+		for name, get := range map[string]func() (*http.Response, error){
+			"reverse route": func() (*http.Response, error) {
+				return upstream.Client().Get(p.ReverseProxyURL("bound.test") + "/" + code)
+			},
+			"plain HTTP": func() (*http.Response, error) { return client.Get("http://plain.test/" + code) },
+		} {
+			resp, err := get()
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			_ = resp.Body.Close()
+			if resp.Status != want {
+				t.Errorf("%s: status %q, want %q", name, resp.Status, want)
+			}
+		}
+	}
+}
+
+// rawConnectStatusLine sends a GET through a CONNECT tunnel and returns the first line of the
+// reply exactly as the child receives it.
+func rawConnectStatusLine(t *testing.T, p *Proxy, client *http.Client, host, path string) string {
+	t.Helper()
+	conn, err := net.Dial("tcp", p.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "CONNECT "+host+":443 HTTP/1.1\r\nHost: "+host+":443\r\nProxy-Authorization: "+p.expectedAuth+"\r\n\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT failed: %v %+v", err, resp)
+	}
+	tlsCfg := client.Transport.(*http.Transport).TLSClientConfig.Clone()
+	tlsCfg.ServerName = host
+	tlsConn := tls.Client(conn, tlsCfg)
+	_, _ = io.WriteString(tlsConn, "GET "+path+" HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n")
+	line, err := bufio.NewReader(tlsConn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status line: %v", err)
+	}
+	return strings.TrimRight(line, "\r\n")
 }

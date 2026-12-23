@@ -723,6 +723,9 @@ func (p *Proxy) scrubResponse(resp *http.Response) *http.Response {
 	out := new(http.Response)
 	*out = *resp
 	out.Header = resp.Header.Clone()
+	// Drop the upstream's status text, which can echo a secret. Response.Write then uses the
+	// standard text for the code, or "status code N" if there is none.
+	out.Status = ""
 
 	// Redact response header values.
 	for k, vals := range out.Header {
@@ -796,14 +799,14 @@ func (p *Proxy) writeRedactedResponseToWriter(w http.ResponseWriter, resp *http.
 	}
 }
 
-// quotedURLSuffix matches a query string or fragment up to the closing quote (or the end of
-// the text). Go quotes URLs in its HTTP errors, with inner quotes escaped.
-var quotedURLSuffix = regexp.MustCompile(`[?#](?:\\.|[^"\\])*`)
+// quotedText matches a quoted string, up to the end of the text if it isn't closed. Go's HTTP
+// errors quote the data they received, such as an invalid Location URL, and escape inner quotes.
+var quotedText = regexp.MustCompile(`"(?:\\.|[^"\\])*"?`)
 
 // upstreamErrorText describes a failed upstream request for the audit log and the child.
 // It names only the scheme and host of the requested URL, because query strings and paths
-// can both carry credentials, and removes query strings and known secrets from the cause
-// (which can quote an invalid Location header sent by the upstream host).
+// can both carry credentials. In the cause it omits quoted text, which can repeat data sent by
+// the upstream host, and redacts known secrets.
 func (p *Proxy) upstreamErrorText(err error) string {
 	prefix := ""
 	var urlErr *url.Error
@@ -815,7 +818,7 @@ func (p *Proxy) upstreamErrorText(err error) string {
 		err = urlErr.Err
 	}
 	clean, _ := p.redactor.Redact(err.Error())
-	return prefix + quotedURLSuffix.ReplaceAllString(clean, "")
+	return prefix + quotedText.ReplaceAllString(clean, "[omitted]")
 }
 
 func writeSimpleHTTPResponse(w io.Writer, status int, msg string) error {
