@@ -422,7 +422,7 @@ func PrepareCommand(cfg Config, command string, args []string) (*exec.Cmd, Mode,
 	if strings.HasPrefix(command, "-") {
 		return nil, "", nil, fmt.Errorf("invalid target command %q: must not start with '-'", command)
 	}
-	if err := validateSandboxPaths(cfg); err != nil {
+	if err := ValidatePaths(cfg); err != nil {
 		return nil, "", nil, err
 	}
 
@@ -504,14 +504,23 @@ func PrepareCommand(cfg Config, command string, args []string) (*exec.Cmd, Mode,
 	return cmd, resolved, cleanup, nil
 }
 
-func validateSandboxPaths(cfg Config) error {
+// ValidatePaths rejects paths that contain an ASCII control character, either as given or
+// where a symlink leads. quoteSBPL drops those characters, so the macOS sandbox would apply
+// its rules to a different path from the one that was checked.
+func ValidatePaths(cfg Config) error {
 	check := func(label, p string) error {
-		if strings.ContainsAny(p, "\x00\r\n") {
-			return fmt.Errorf("invalid %s path: contains control character", label)
+		for _, v := range append(expandPathVariants(p), p) {
+			if strings.ContainsFunc(v, isASCIIControl) {
+				return fmt.Errorf("invalid %s path: contains control character", label)
+			}
 		}
 		return nil
 	}
-	if err := check("home", cfg.HomeDir); err != nil {
+	home := cfg.HomeDir
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	if err := check("home", home); err != nil {
 		return err
 	}
 	if err := check("workdir", cfg.WorkDir); err != nil {
@@ -536,6 +545,10 @@ func validateSandboxPaths(cfg Config) error {
 		}
 	}
 	return nil
+}
+
+func isASCIIControl(r rune) bool {
+	return r < 0x20 || r == 0x7f
 }
 
 // quoteSBPL formats s as a strict TinyScheme/SBPL string literal, stripping any

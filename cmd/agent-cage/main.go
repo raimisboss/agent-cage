@@ -192,6 +192,35 @@ func runAgent(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-cage run: missing target command after `--`")
 		return 2
 	}
+	// Check the folders before reading any secret.
+	home, err := homeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := sandbox.ValidatePaths(sandbox.Config{
+		HomeDir:        home,
+		WorkDir:        *workspace,
+		AllowDirs:      allowDirs,
+		AllowWriteDirs: allowWriteDirs,
+		DenyReadDirs:   denyReadDirs,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
+		return 2
+	}
+	workDir := ""
+	if strings.TrimSpace(*workspace) != "" {
+		absWS, absErr := filepath.Abs(*workspace)
+		if absErr != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
+			return 2
+		}
+		if exposesHome(home, absWS) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--workspace"))
+			return 2
+		}
+		workDir = absWS
+	}
 	targetCmd := cmdArgs[0]
 	targetArgs := cmdArgs[1:]
 
@@ -233,19 +262,8 @@ func runAgent(args []string) int {
 		finalAllowDirs = append(finalAllowDirs, certDir)
 	}
 	finalWriteDirs := append([]string(nil), allowWriteDirs...)
-	workDir := ""
-	if strings.TrimSpace(*workspace) != "" {
-		absWS, absErr := filepath.Abs(*workspace)
-		if absErr != nil {
-			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
-			return 2
-		}
-		if home, hErr := os.UserHomeDir(); hErr == nil && filepath.Clean(absWS) == filepath.Clean(home) {
-			fmt.Fprintln(os.Stderr, "[agent-cage] refusing --workspace set to $HOME (pass a specific project directory instead)")
-			return 2
-		}
-		finalWriteDirs = append(finalWriteDirs, absWS)
-		workDir = absWS
+	if workDir != "" {
+		finalWriteDirs = append(finalWriteDirs, workDir)
 	}
 	if len(allowHosts) > 0 && !*noNet {
 		fmt.Fprintln(os.Stderr, "[agent-cage] WARNING: --allow-host without --no-net does not block direct outbound connections")
@@ -409,6 +427,34 @@ func runWrap(args []string) int {
 		fmt.Fprintln(os.Stderr, "agent-cage wrap: missing target command after `--`")
 		return 2
 	}
+	// Check the folders before reading any secret.
+	home, err := homeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := sandbox.ValidatePaths(sandbox.Config{
+		HomeDir:        home,
+		WorkDir:        *workDir,
+		AllowDirs:      allowDirs,
+		AllowWriteDirs: allowWriteDirs,
+		DenyReadDirs:   denyReadDirs,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[agent-cage] %v\n", err)
+		return 2
+	}
+	for _, dir := range allowDirs {
+		if exposesHome(home, dir) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--allow-dir"))
+			return 2
+		}
+	}
+	for _, dir := range allowWriteDirs {
+		if exposesHome(home, dir) {
+			fmt.Fprintln(os.Stderr, homeRefusal("--allow-write"))
+			return 2
+		}
+	}
 	targetCmd := cmdArgs[0]
 	targetArgs := cmdArgs[1:]
 
@@ -568,6 +614,52 @@ func runWrap(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// homeDir returns the home directory. The sandbox protects the home directory only if it
+// knows where it is, so a missing or relative HOME is an error.
+func homeDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", errors.New("[agent-cage] refusing to start: set HOME to the full path of your home folder, so that the sandbox can protect it")
+	}
+	return filepath.Clean(home), nil
+}
+
+// exposesHome reports whether dir is the home directory or a directory that contains it.
+// It cleans dir as the sandbox does, so home/missing/.. counts as home. It then compares
+// names and the directories themselves, so symlinks and different letter case don't get
+// around it, and a home directory that doesn't exist yet is still recognised.
+func exposesHome(home, dir string) bool {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	dirInfo, statErr := os.Stat(abs)
+	homes := []string{home}
+	if resolved, err := filepath.EvalSymlinks(home); err == nil && resolved != home {
+		homes = append(homes, resolved)
+	}
+	for _, p := range homes {
+		for {
+			if p == abs {
+				return true
+			}
+			if info, err := os.Stat(p); err == nil && statErr == nil && os.SameFile(info, dirInfo) {
+				return true
+			}
+			parent := filepath.Dir(p)
+			if parent == p {
+				break
+			}
+			p = parent
+		}
+	}
+	return false
+}
+
+func homeRefusal(flagName string) string {
+	return fmt.Sprintf("[agent-cage] refusing %s set to $HOME or a folder that contains it (pass a specific project directory instead)", flagName)
 }
 
 func defaultServerName(targetCmd string, targetArgs []string) string {
