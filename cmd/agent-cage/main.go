@@ -215,8 +215,8 @@ func runAgent(args []string) int {
 			fmt.Fprintf(os.Stderr, "[agent-cage] invalid --workspace: %v\n", absErr)
 			return 2
 		}
-		if exposesHome(home, absWS) {
-			fmt.Fprintln(os.Stderr, homeRefusal("--workspace"))
+		if refusal := homeRefusal("--workspace", home, absWS); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
 			return 2
 		}
 		workDir = absWS
@@ -444,14 +444,14 @@ func runWrap(args []string) int {
 		return 2
 	}
 	for _, dir := range allowDirs {
-		if exposesHome(home, dir) {
-			fmt.Fprintln(os.Stderr, homeRefusal("--allow-dir"))
+		if refusal := homeRefusal("--allow-dir", home, dir); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
 			return 2
 		}
 	}
 	for _, dir := range allowWriteDirs {
-		if exposesHome(home, dir) {
-			fmt.Fprintln(os.Stderr, homeRefusal("--allow-write"))
+		if refusal := homeRefusal("--allow-write", home, dir); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
 			return 2
 		}
 	}
@@ -658,8 +658,19 @@ func exposesHome(home, dir string) bool {
 	return false
 }
 
-func homeRefusal(flagName string) string {
-	return fmt.Sprintf("[agent-cage] refusing %s set to $HOME or a folder that contains it (pass a specific project directory instead)", flagName)
+// homeRefusal returns the reason to refuse dir for flagName, or "" if dir is safe to allow.
+func homeRefusal(flagName, home, dir string) string {
+	exposed := exposesHome(home, dir)
+	if !exposed {
+		var err error
+		if exposed, err = mountExposesHome(home, dir); err != nil {
+			return fmt.Sprintf("[agent-cage] refusing %s: can't check whether the folder exposes $HOME through another mount: %v", flagName, err)
+		}
+	}
+	if exposed {
+		return fmt.Sprintf("[agent-cage] refusing %s set to $HOME or a folder that contains it, directly or through another mount (pass a specific project directory instead)", flagName)
+	}
+	return ""
 }
 
 func defaultServerName(targetCmd string, targetArgs []string) string {
