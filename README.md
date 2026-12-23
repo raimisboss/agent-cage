@@ -25,6 +25,9 @@ For the wider checklist, from narrowing tokens to protecting `main`, see the gui
 # Install with Go 1.24+
 go install github.com/raimisboss/agent-cage/cmd/agent-cage@latest
 
+# If your terminal says "command not found: agent-cage", add Go's install folder to your PATH (zsh, the macOS default)
+echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
+
 # Or download a prebuilt static binary (macOS arm64/amd64, Linux amd64/arm64)
 # https://github.com/raimisboss/agent-cage/releases/latest
 ```
