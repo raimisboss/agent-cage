@@ -61,9 +61,13 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - **Routine work:** for a clear, low-risk fix, make the smallest complete change, verify it and run the checks. Then stop: no research, extra agents, planning documents or unrelated improvements.
 - **Regression tests:** see the test fail without the fix before relying on it. Remove or revert the fix, watch the test fail for the expected reason, then restore the fix and watch it pass.
 - **Bugs:** find the cause before changing code. After three failed fixes, stop and rethink the approach with Raimis.
+- **Performance work:** measure first and show where the time goes. Compare old and new on the same baseline.
+- Confirm that the faster version drops no data and passes the same checks.
 - **"Evaluate" or "review"** means findings, evidence and a recommendation. Edit only if also asked to.
 - **Parallel work:** one writer per file; agree a handover before editing another agent's file.
 - **Report:** lead with the result. Name the checks run and anything failed, skipped, pending or unmet. For an implementation task, cover where they apply: changes made, branch and pull request, commit SHA, checks, Codex review status and findings, outstanding issues, deployment and live verification, and decisions Raimis needs to make (Raimis, 21 December 2026).
+- **Updates:** write for someone who hasn't seen the files or logs. State any assumption that affects the decision.
+- Don't call a metric good or bad until you have checked what caused it.
 
 ### Reviews
 
