@@ -1,6 +1,6 @@
 # agent-cage
 
-A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.3.1.
+A local security boundary for AI coding agents and Model Context Protocol (MCP) servers. Free and MIT-licensed: one static Go binary for macOS and Linux, with no telemetry. Current version: v0.4.0.
 
 An AI coding agent runs with your permissions. It can read your `.env` files and SSH keys, use your tokens and connect to any host. A rule in `CLAUDE.md` or `AGENTS.md` asks it not to. `agent-cage` has the operating system block reads of those files and, with `--no-net`, direct network connections. It runs on your machine and doesn't send prompts or logs anywhere.
 
@@ -14,7 +14,7 @@ For the wider checklist, from narrowing tokens to protecting `main`, see the gui
 
 ## Also included
 
-- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.dev.vars`, host environment secrets and files whose names start with `.env` are blocked. That includes `.envrc`, `.env-production` and templates such as `.env.example`; on Linux, [some limits apply](#sandbox-guarantees-and-honest-limits-v03). On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
+- **Secret-blind workspace (`agent-cage run`):** runs a whole coding CLI (`claude`, `codex`, `gemini` or a script) in macOS Seatbelt (`sandbox-exec`) or Linux `bubblewrap` (`bwrap`), with writes limited to `--workspace`, temporary files and any folder you add with `--allow-write`. The rest of `$HOME` (including `~/.ssh`, `~/.aws`, `~/.gnupg` and `~/.kube`), `.dev.vars`, host environment secrets and files whose names start with `.env` are blocked. That includes `.envrc`, `.env-production` and templates such as `.env.example`; on Linux, [some limits apply](#sandbox-guarantees-and-honest-limits-v04). On macOS, files outside `$HOME` stay readable, and `--no-net` with `--proxy-secret` limits all outbound connections to the local proxy.
 - **Credential proxy details:** an authenticated loopback proxy with a per-run certificate authority whose private key stays in memory, private-IP (SSRF) blocking, no cross-host redirects and secrets scrubbed from the first 16 MiB of each response.
 - **Tool-call policy:** `--allow-tool` and `--deny-tool` glob patterns are checked on `tools/call` before a request reaches the MCP server.
 - **Local only:** no third-party Go dependencies and no telemetry. On Linux it needs `bubblewrap` (`bwrap`), and `secret-tool` (libsecret) for keychain storage. Events go to a local JSONL log, which can contain sensitive data, such as the names of hosts and tools the agent used and the text of a changed tool definition. For a failed proxy request, the log leaves out the path and query string of the URL.
@@ -22,13 +22,13 @@ For the wider checklist, from narrowing tokens to protecting `main`, see the gui
 ## Install
 
 ```bash
-# Install with Go 1.24+
+# Install with Go 1.24+ (update Go first: this builds with the version you have, and older ones have known vulnerabilities)
 go install github.com/raimisboss/agent-cage/cmd/agent-cage@latest
 
 # If your terminal says "command not found: agent-cage", add Go's install folder to your PATH (zsh, the macOS default)
 echo 'export PATH="$HOME/go/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc
 
-# Or download a prebuilt static binary (macOS arm64/amd64, Linux amd64/arm64)
+# Or download a prebuilt static binary (macOS 12 or later arm64/amd64, Linux amd64/arm64)
 # https://github.com/raimisboss/agent-cage/releases/latest
 ```
 
@@ -152,7 +152,7 @@ Example MCP config entry. Replace `your-mcp-server` with the command of a server
 | `agent-cage pin list\|show\|reset <server>` | Inspect or reset pinned MCP tool-schema hashes |
 | `agent-cage version` | Print version and platform sandbox capability |
 
-## Sandbox guarantees and honest limits (v0.3)
+## Sandbox guarantees and honest limits (v0.4)
 
 - **macOS:** Uses `/usr/bin/sandbox-exec` (Seatbelt) with default-deny `$HOME` reads (allowing only `--workspace` / `--allow-dir` / `--allow-write`), Mach IPC blocks (`SecurityServer`, `launchservicesd`, `appleevents`), explicit denies for sensitive paths, `.env*` and `.dev.vars`, write restrictions to declared directories plus isolated per-run `TMPDIR`, and `--no-net` outbound + DNS blocking. When combined with `--proxy-secret`, `--no-net` permits loopback TCP solely to `agent-cage`'s local credential proxy port.
 - **Linux:** Uses `bubblewrap` (`bwrap`) with isolated `$HOME` (`tmpfs`), `--unshare-pid --unshare-ipc --unshare-uts --cap-drop ALL`, explicit bind mounts, re-masked sensitive paths, `.env*` and `.dev.vars` files, and `--unshare-net` when `--no-net` is set. These environment files are found when the sandbox starts, up to four folders deep and 256 files; `node_modules`, `vendor` and `.git` are skipped. Because `--unshare-net` isolates loopback on Linux, `--no-net` cannot currently be combined with `--proxy-secret` on Linux (fails closed). `wrap --allow-dir`, `wrap --allow-write` and `run --workspace` refuse a folder that shows your whole home folder through a bind mount or another mount of the same filesystem. They don't recognise a mount of only part of it, such as `~/.ssh`, or a home folder shown again through a different filesystem, such as `bindfs` or a network share. `run --allow-dir` and `run --allow-write` don't make this check.

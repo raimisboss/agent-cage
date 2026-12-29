@@ -4,11 +4,13 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-29
+
 ### Changed
 - The macOS release files now need macOS 12 or later, because Go 1.26 no longer supports macOS 11. Version 0.3.1 is the last release built for macOS 11.
 
 ### Security
-- Release files are now built with Go 1.26.12. Version 0.3.1 was built with Go 1.24.13, whose standard library has known vulnerabilities in code that agent-cage calls. If you build from a copy of this repository, Go's default settings download 1.26.12 when your version is older. With `GOTOOLCHAIN=local`, Go uses the version you have, so an older one can still build in the vulnerable library. With `GOTOOLCHAIN=path`, an older version fails to build unless 1.26.12 is on your `PATH`.
+- Release files are now built with Go 1.26.12. Version 0.3.1 was built with Go 1.24.13, whose standard library has known vulnerabilities in code that agent-cage calls. If you build from a copy of this repository, Go's default settings download 1.26.12 when your version is older. With `GOTOOLCHAIN=local`, Go uses the version you have, so an older one can still build in the vulnerable library. With `GOTOOLCHAIN=path`, an older version fails to build unless 1.26.12 is on your `PATH`. `go install ...@latest` also uses the version you have, so update Go first.
 
 ## [0.3.1] - 2026-12-23
 
@@ -60,7 +62,8 @@ All notable user-visible changes to this project are recorded here. The format f
 ### Fixed
 - Shutdown hang, ANSI stripping, pin collisions and multi-line keychain secrets.
 
-[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/raimisboss/agent-cage/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raimisboss/agent-cage/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/raimisboss/agent-cage/compare/v0.2.1...v0.2.2
