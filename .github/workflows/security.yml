@@ -38,3 +38,9 @@ jobs:
           go-version-file: go.mod
       - name: Known vulnerabilities in Go dependencies and standard library
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      # The scan above covers only the Linux code. govulncheck is installed first
+      # because "go run" with GOOS=darwin would build a scanner Linux can't start.
+      - name: Known vulnerabilities in the macOS build
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          GOOS=darwin GOARCH=arm64 "$(go env GOPATH)/bin/govulncheck" ./...
