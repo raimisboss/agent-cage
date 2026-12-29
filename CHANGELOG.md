@@ -4,6 +4,9 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+### Security
+- Builds from a copy of this repository, including the release files, now use Go 1.26.12 or later. Version 0.3.1 was built with Go 1.24.13, whose standard library has known vulnerabilities in code that agent-cage calls. If your Go is older, it downloads 1.26.12 when you build from a copy, unless you have turned automatic toolchain downloads off.
+
 ## [0.3.1] - 2026-12-23
 
 ### Security
