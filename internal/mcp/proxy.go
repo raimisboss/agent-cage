@@ -497,6 +497,8 @@ func (p *Proxy) blockServerMessage(id json.RawMessage, reason string) json.RawMe
 	p.logAudit("server_message", "blocked", reason, nil)
 	if len(id) == 0 {
 		id = json.RawMessage("null")
+	} else {
+		p.popPending(id) // the error below answers the request, so no later reply may
 	}
 	return buildErrorResponse(id, -32002, "agent-cage blocked "+reason)
 }
@@ -629,6 +631,9 @@ func (p *Proxy) isServerBlocked() bool {
 func (p *Proxy) setServerBlocked(blocked bool) {
 	p.mu.Lock()
 	p.serverBlocked = blocked
+	if blocked {
+		p.pagedTools = nil // pages from a rejected listing must not count towards the next one
+	}
 	p.mu.Unlock()
 }
 

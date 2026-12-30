@@ -392,3 +392,40 @@ func TestProxyBlocksAToolListReplyWithoutAToolsArray(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyForgetsARejectedListing(t *testing.T) {
+	newProxy := func() *Proxy {
+		return NewProxy(ProxyConfig{ServerName: "srv", PinPath: filepath.Join(t.TempDir(), "srv.json"), PinMode: pin.ModeTOFU, BlockPoisoning: true, Redactor: secrets.NewRedactor(nil)})
+	}
+	list := func(p *Proxy, id string) { p.trackPending(json.RawMessage(id), pendingRequest{Method: "tools/list"}) }
+	send := func(p *Proxy, line string) { p.processServerMessage(json.RawMessage(line)) }
+
+	t.Run("second reply to a rejected request", func(t *testing.T) {
+		p := newProxy()
+		list(p, "1")
+		send(p, `{"jsonrpc":"2.0","id":1,"method":"x","result":{}}`)
+		send(p, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+		if !p.isServerBlocked() {
+			t.Error("a second reply must not lift the block")
+		}
+	})
+
+	for name, bad := range map[string]string{
+		"malformed result": `{"jsonrpc":"2.0","id":2,"result":{}}`,
+		"mismatched ID":    `{"jsonrpc":"2.0","id":"2","result":{"tools":[]}}`,
+		"unasked list":     `{"jsonrpc":"2.0","id":9,"result":{"tools":[]}}`,
+	} {
+		t.Run("stored pages after "+name, func(t *testing.T) {
+			p := newProxy()
+			list(p, "1")
+			send(p, `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"a","inputSchema":{}}],"nextCursor":"more"}}`)
+			list(p, "2")
+			send(p, bad)
+			list(p, "3")
+			send(p, `{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"b","inputSchema":{}}]}}`)
+			if p.isVerifiedTool("a") || !p.isVerifiedTool("b") {
+				t.Error("only the tools of the successful listing may be verified")
+			}
+		})
+	}
+}
