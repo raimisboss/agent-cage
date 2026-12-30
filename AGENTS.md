@@ -44,6 +44,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - **Approval:** work on a branch and open a pull request. Never push to `main` or `master`, deploy, write to production data, publish, tag or release without Raimis's explicit approval for that action.
 - **Facts:** never invent facts, figures, clients, testimonials, results, citations or test outcomes. Say what you checked and what you did not.
 - **Language:** write English prose, documentation, commit messages and pull requests in British English (`-ise`), following [raimisboss/ai-writing-rules](https://github.com/raimisboss/ai-writing-rules). Keep code identifiers, quotations and interface labels exact.
+- **Weekly site index check (Raimis, 30 December 2026):** every Monday, for each repository with a website, check that the sitemap's pages and dates, the `llms` files and the agent rule files match what is on `main`. Report gaps and propose the fix. Change nothing without Raimis's approval.
 <!-- END agent-config:common -->
 
 <!-- BEGIN agent-config:changelog-releases (generated from raimisboss/agent-config shared/changelog-releases.md; edit it there and run scripts/sync.mjs) -->
