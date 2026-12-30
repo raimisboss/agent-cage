@@ -120,7 +120,7 @@ flowchart TD
     Unasked -->|"No"| PassClient["Forward clean JSON-RPC to client"]
     IsList -->|"Yes"| PinCheck["pin.Verify: canonical SHA-256 hash,\npoisoning heuristics & duplicate names"]
     PinCheck -->|"Poison / Rug-pull / Unpinned"| LockPin["Lock server + JSON-RPC -32002 with diff"]
-    PinCheck -->|"Verified / Pinned new"| PassList["Unlock verified toolset -> Forward to client"]
+    PinCheck -->|"Verified / Pinned new"| PassList["Forward to client; unlock after the last page"]
   end
 ```
 

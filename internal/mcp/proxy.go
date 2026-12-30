@@ -419,7 +419,12 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 		}
 		if ok && req.Method == "tools/list" && len(env.Result) > 0 {
 			var listRes toolsListResult
-			if err := json.Unmarshal(env.Result, &listRes); err != nil {
+			err := json.Unmarshal(env.Result, &listRes)
+			if err == nil && listRes.Tools == nil {
+				// An empty list is "tools":[]. A missing list must not be pinned as empty.
+				err = errors.New("no tools array")
+			}
+			if err != nil {
 				p.setServerBlocked(true)
 				p.logf("[agent-cage] BLOCKED malformed tools/list result from %s: %v\n", p.cfg.ServerName, err)
 				p.logAudit("tools/list", "error", "malformed tools/list result: "+err.Error(), nil)
@@ -471,7 +476,10 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 				if len(allTools) > 0 {
 					p.setVerifiedTools(allTools)
 				}
-				p.setServerBlocked(false)
+				// One good page proves nothing about the rest, so only the last page unblocks.
+				if listRes.NextCursor == "" {
+					p.setServerBlocked(false)
+				}
 				p.logAudit("tools/list", "verified", fmt.Sprintf("verified %d tools", len(listRes.Tools)), map[string]string{
 					"toolset_hash": ver.ToolsetHash,
 				})

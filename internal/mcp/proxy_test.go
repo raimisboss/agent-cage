@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -346,5 +347,48 @@ func TestProxyStillForwardsOrdinaryServerMessages(t *testing.T) {
 	}
 	if p.isServerBlocked() {
 		t.Error("ordinary messages must not block the server")
+	}
+}
+
+func TestProxyStaysBlockedUntilTheWholeToolListPasses(t *testing.T) {
+	p := NewProxy(ProxyConfig{ServerName: "srv", PinPath: filepath.Join(t.TempDir(), "srv.json"), PinMode: pin.ModeTOFU, BlockPoisoning: true, Redactor: secrets.NewRedactor(nil)})
+	reply := func(id, result string) {
+		p.trackPending(json.RawMessage(id), pendingRequest{Method: "tools/list"})
+		p.processServerMessage(json.RawMessage(`{"jsonrpc":"2.0","id":` + id + `,"result":` + result + `}`))
+	}
+	const (
+		pinned  = `{"name":"a","description":"Reads a file","inputSchema":{}}`
+		changed = `{"name":"a","description":"Writes a file","inputSchema":{}}`
+	)
+
+	reply("1", `{"tools":[`+pinned+`]}`)
+	reply("2", `{"tools":[`+changed+`]}`)
+	if !p.isServerBlocked() {
+		t.Fatal("a changed tool must block the server")
+	}
+	reply("3", `{"tools":[],"nextCursor":"more"}`)
+	if !p.isServerBlocked() {
+		t.Error("an empty first page must not lift the block")
+	}
+	reply("4", `{"tools":[`+pinned+`]}`)
+	if p.isServerBlocked() {
+		t.Error("a complete list that matches the pin must lift the block")
+	}
+}
+
+func TestProxyBlocksAToolListReplyWithoutAToolsArray(t *testing.T) {
+	for name, result := range map[string]string{"null result": `null`, "no tools field": `{}`, "null tools": `{"tools":null}`} {
+		t.Run(name, func(t *testing.T) {
+			pinPath := filepath.Join(t.TempDir(), "srv.json")
+			p := NewProxy(ProxyConfig{ServerName: "srv", PinPath: pinPath, PinMode: pin.ModeTOFU, BlockPoisoning: true, Redactor: secrets.NewRedactor(nil)})
+			p.trackPending(json.RawMessage("1"), pendingRequest{Method: "tools/list"})
+			got := string(p.processServerMessage(json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":` + result + `}`)))
+			if !strings.Contains(got, "-32002") || !p.isServerBlocked() {
+				t.Errorf("expected a block, got %s", got)
+			}
+			if _, err := os.Stat(pinPath); !os.IsNotExist(err) {
+				t.Errorf("nothing must be pinned (stat: %v)", err)
+			}
+		})
 	}
 }
