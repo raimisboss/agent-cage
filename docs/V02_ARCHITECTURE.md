@@ -108,12 +108,16 @@ flowchart TD
 
   subgraph S2C["Sandboxed MCP Server -> Client"]
     SOut["Child stdout line"] --> Scrubber["RedactJSONMessage (raw, base64, URL, JSON escapes)"]
-    Scrubber --> KeyCheck{"Duplicate or case-colliding JSON keys?"}
+    Scrubber --> ValidCheck{"Valid JSON?"}
+    ValidCheck -->|"No"| DropLine["Drop line + audit log"]
+    ValidCheck -->|"Yes"| KeyCheck{"Duplicate or look-alike JSON keys, unreadable JSON-RPC,\nor both request and response?"}
     KeyCheck -->|"Yes"| LockKey["Lock server + JSON-RPC -32002"]
     KeyCheck -->|"No"| IdCheck{"tools/list ID type mismatch?"}
     IdCheck -->|"Yes"| LockID["Lock server + JSON-RPC -32002"]
     IdCheck -->|"No"| IsList{"Pending tools/list result?"}
-    IsList -->|"No"| PassClient["Forward clean JSON-RPC to client"]
+    IsList -->|"No"| Unasked{"Tool list that no request asked for?"}
+    Unasked -->|"Yes"| LockUnasked["Lock server + JSON-RPC -32002"]
+    Unasked -->|"No"| PassClient["Forward clean JSON-RPC to client"]
     IsList -->|"Yes"| PinCheck["pin.Verify: canonical SHA-256 hash,\npoisoning heuristics & duplicate names"]
     PinCheck -->|"Poison / Rug-pull / Unpinned"| LockPin["Lock server + JSON-RPC -32002 with diff"]
     PinCheck -->|"Verified / Pinned new"| PassList["Unlock verified toolset -> Forward to client"]

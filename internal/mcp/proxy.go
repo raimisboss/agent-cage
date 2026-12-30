@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/raimisboss/agent-cage/internal/auditlog"
 	"github.com/raimisboss/agent-cage/internal/pin"
@@ -346,7 +347,12 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 			}
 			outBatch := make([]json.RawMessage, 0, len(batch))
 			for _, elem := range batch {
-				outBatch = append(outBatch, p.processServerMessage(elem))
+				if out := p.processServerMessage(elem); out != nil {
+					outBatch = append(outBatch, out)
+				}
+			}
+			if len(outBatch) == 0 {
+				continue
 			}
 			if data, mErr := json.Marshal(outBatch); mErr == nil {
 				if wErr := p.writeLine(clientOut, string(data)); wErr != nil {
@@ -357,37 +363,59 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 		}
 
 		outMsg := p.processServerMessage(json.RawMessage(clean))
+		if outMsg == nil {
+			continue
+		}
 		if wErr := p.writeLine(clientOut, string(outMsg)); wErr != nil {
 			return wErr
 		}
 	}
 }
 
+// processServerMessage returns the message to send to the client, which is an error response if
+// the message was blocked, or nil if there is nothing to send. A message that the proxy can't
+// read must never be forwarded, because the client may read it differently.
 func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
+	// Some clients accept text that Go rejects, such as NaN, so drop the whole line.
+	if !json.Valid(raw) {
+		p.logf("[agent-cage] DROPPED a line that is not valid JSON from %s\n", p.cfg.ServerName)
+		p.logAudit("server_message", "blocked", "not valid JSON", nil)
+		return nil
+	}
+
 	// Reject duplicate or case-colliding JSON object keys (e.g. "result" + "RESULT" or
 	// "tools" + "Tools") so Go's case-insensitive Unmarshal can never be tricked into
 	// verifying a decoy key while forwarding a malicious lowercase key.
 	if hasCaseCollidingKeys(raw) {
-		p.setServerBlocked(true)
-		p.logf("[agent-cage] BLOCKED server message with duplicate/case-colliding JSON keys on %s\n", p.cfg.ServerName)
-		p.logAudit("server_message", "blocked", "duplicate or case-colliding JSON keys", nil)
 		var env rpcEnvelope
 		_ = json.Unmarshal(raw, &env)
-		if len(env.ID) > 0 {
-			return buildErrorResponse(env.ID, -32002, "agent-cage blocked message with duplicate or case-colliding JSON keys")
-		}
-		return buildErrorResponse(json.RawMessage("null"), -32002, "agent-cage blocked message with duplicate or case-colliding JSON keys")
+		return p.blockServerMessage(env.ID, "message with duplicate or case-colliding JSON keys")
 	}
 
 	var env rpcEnvelope
-	if jsonErr := json.Unmarshal(raw, &env); jsonErr == nil && len(env.ID) > 0 && env.Method == "" {
-		req, ok := p.popPending(env.ID)
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return p.blockServerMessage(env.ID, "message that is not a valid JSON-RPC object")
+	}
+	if env.Method != "" && (len(env.Result) > 0 || len(env.Error) > 0) {
+		return p.blockServerMessage(env.ID, "message that is both a request and a response")
+	}
+	if env.Method == "" {
+		var (
+			req pendingRequest
+			ok  bool
+		)
+		if len(env.ID) > 0 {
+			req, ok = p.popPending(env.ID)
+		}
 		// Also check if server returned a string/number ID type mismatch for a pending tools/list.
-		if !ok && p.hasPendingToolsListMismatch(env.ID) {
+		if !ok && len(env.ID) > 0 && p.hasPendingToolsListMismatch(env.ID) {
 			p.setServerBlocked(true)
 			p.logf("[agent-cage] BLOCKED tools/list response with mismatched ID type from %s\n", p.cfg.ServerName)
 			p.logAudit("tools/list", "blocked", "response ID type mismatch", nil)
 			return buildErrorResponse(env.ID, -32002, "agent-cage blocked tools/list: response ID type mismatch")
+		}
+		if !ok && hasToolList(env.Result) {
+			return p.blockServerMessage(env.ID, "tool list that no pending request asked for")
 		}
 		if ok && req.Method == "tools/list" && len(env.Result) > 0 {
 			var listRes toolsListResult
@@ -453,8 +481,42 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
+// blockServerMessage blocks tool calls until a tools/list response passes verification, logs
+// the reason and returns the error response that replaces the message.
+func (p *Proxy) blockServerMessage(id json.RawMessage, reason string) json.RawMessage {
+	p.setServerBlocked(true)
+	p.logf("[agent-cage] BLOCKED %s from %s\n", reason, p.cfg.ServerName)
+	p.logAudit("server_message", "blocked", reason, nil)
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
+	return buildErrorResponse(id, -32002, "agent-cage blocked "+reason)
+}
+
+// hasToolList reports whether a JSON-RPC result has a top-level tools field.
+func hasToolList(result json.RawMessage) bool {
+	var fields struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	return json.Unmarshal(result, &fields) == nil && len(fields.Tools) > 0
+}
+
+// foldKey maps keys that encoding/json treats as the same field name to one string. Lower-casing
+// is not enough: encoding/json also matches the long s (U+017F) with "s".
+func foldKey(key string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, key)
+}
+
 // hasCaseCollidingKeys walks a JSON value using json.Decoder tokens and returns true if
-// any JSON object contains duplicate keys or keys that differ only in ASCII letter case.
+// any JSON object contains duplicate keys or keys that encoding/json treats as the same.
 func hasCaseCollidingKeys(raw json.RawMessage) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -480,11 +542,11 @@ func hasCaseCollidingKeys(raw json.RawMessage) bool {
 				if !ok {
 					return false
 				}
-				lower := strings.ToLower(key)
-				if seen[lower] {
+				folded := foldKey(key)
+				if seen[folded] {
 					return true
 				}
-				seen[lower] = true
+				seen[folded] = true
 				if walk() {
 					return true
 				}
