@@ -3,6 +3,7 @@ package secrets
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -97,5 +98,34 @@ func TestRedactorIgnoresCleanText(t *testing.T) {
 	}
 	if clean != `{"jsonrpc":"2.0","id":1,"result":{"ok":true}}` {
 		t.Fatalf("unexpected output mutation: %s", clean)
+	}
+}
+
+func TestRedactJSONMessageRedactsSecretsSentAsNumbers(t *testing.T) {
+	r := NewRedactor(map[string]string{"PIN_CODE": "123456789"})
+	clean, hits := r.RedactJSONMessage(`{"a":123456789,"b":[-123456789],"c":{"d":123456789.0},"e":42}`)
+	if len(hits) == 0 || strings.Contains(clean, "123456789") {
+		t.Fatalf("numeric secret leaked: %s (hits %v)", clean, hits)
+	}
+	if !strings.Contains(clean, `"e":42`) {
+		t.Fatalf("unrelated number changed: %s", clean)
+	}
+}
+
+func TestRedactJSONMessageKeepsTrailingDataLinesInvalid(t *testing.T) {
+	secret := "super-secret-value"
+	r := NewRedactor(map[string]string{"API_KEY": secret})
+	for _, line := range []string{
+		`{"a":"` + secret + `"} extra`,
+		`{"a":1} ` + secret,
+		`[1] ` + secret,
+	} {
+		clean, hits := r.RedactJSONMessage(line)
+		if json.Valid([]byte(clean)) {
+			t.Fatalf("invalid line became valid JSON: %s", clean)
+		}
+		if len(hits) == 0 && strings.Contains(line, `"`+secret) || strings.Contains(clean, secret) {
+			t.Fatalf("secret leaked from %q: %s", line, clean)
+		}
 	}
 }

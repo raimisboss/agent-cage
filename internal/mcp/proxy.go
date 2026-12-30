@@ -410,7 +410,8 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 				}
 			} else {
 				allTools = p.consumePagedTools(listRes.Tools)
-				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning)
+				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning,
+					func(s string) string { out, _ := p.cfg.Redactor.Redact(s); return out })
 			}
 
 			if vErr != nil {
@@ -710,7 +711,13 @@ func (p *Proxy) writeLine(w io.Writer, line string) error {
 	return err
 }
 
+// buildErrorResponse returns a JSON-RPC error. An ID that is not a string, number or null is
+// replaced with null: copying an object or array back could carry a secret that redaction never
+// saw, such as the value of a duplicate key.
 func buildErrorResponse(id json.RawMessage, code int, message string) json.RawMessage {
+	if t := bytes.TrimSpace(id); len(t) == 0 || !strings.ContainsRune(`"-0123456789n`, rune(t[0])) {
+		id = json.RawMessage("null")
+	}
 	resp := struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`
