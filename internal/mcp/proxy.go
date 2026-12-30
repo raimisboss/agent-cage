@@ -414,8 +414,8 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 			p.logAudit("tools/list", "blocked", "response ID type mismatch", nil)
 			return buildErrorResponse(env.ID, -32002, "agent-cage blocked tools/list: response ID type mismatch")
 		}
-		if !ok && hasToolList(env.Result) {
-			return p.blockServerMessage(env.ID, "tool list that no pending request asked for")
+		if (!ok || req.Method != "tools/list") && hasToolList(env.Result) {
+			return p.blockServerMessage(env.ID, "tool list that no tools/list request asked for")
 		}
 		if ok && req.Method == "tools/list" && len(env.Result) > 0 {
 			var listRes toolsListResult

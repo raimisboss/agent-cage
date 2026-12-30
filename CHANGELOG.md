@@ -5,7 +5,7 @@ All notable user-visible changes to this project are recorded here. The format f
 ## [Unreleased]
 
 ### Security
-- `agent-cage wrap` now blocks server messages that could get an unchecked tool list past pinning and the prompt-injection check. Before, a malicious MCP server could word its reply so that the proxy checked a different tool list from the one the client used, or forwarded the reply without checking it. The proxy now blocks field names that differ only by a look-alike letter, messages it can't read as JSON-RPC, messages that are both a request and a response, and tool lists that no request asked for.
+- `agent-cage wrap` now blocks server messages that could get an unchecked tool list past pinning and the prompt-injection check. Before, a malicious MCP server could word its reply so that the proxy checked a different tool list from the one the client used, or forwarded the reply without checking it. The proxy now blocks field names that differ only by a look-alike letter, messages it can't parse, messages that are both a request and a response, and tool lists in any reply except the answer to a `tools/list` request. It does not check tool definitions that a server puts in its own `sampling/createMessage` requests.
 
 ### Changed
 - `agent-cage wrap` now drops lines from the MCP server's standard output that aren't valid JSON, such as stray log text, and records that in the local log. Before, it passed them to the client. The MCP specification doesn't allow such lines.

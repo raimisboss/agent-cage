@@ -295,6 +295,7 @@ func TestProxyNeverForwardsAnUnverifiedToolList(t *testing.T) {
 		"method of wrong type":     {line: `{"jsonrpc":"2.0","id":1,"method":1,"result":{"tools":` + poisoned + `}}`},
 		"unknown request ID":       {line: `{"jsonrpc":"2.0","id":2,"result":{"tools":` + poisoned + `}}`},
 		"no request ID":            {line: `{"jsonrpc":"2.0","result":{"tools":` + poisoned + `}}`},
+		"reply to a tool call":     {line: `{"jsonrpc":"2.0","id":7,"result":{"content":[],"tools":` + poisoned + `}}`},
 		"nested batch":             {line: `[[{"jsonrpc":"2.0","id":1,"result":{"tools":` + poisoned + `}}]]`},
 		"NaN":                      {line: `{"jsonrpc":"2.0","id":1,"x":NaN,"result":{"tools":` + poisoned + `}}`, dropped: true},
 		"second value on the line": {line: `{} {"jsonrpc":"2.0","id":1,"result":{"tools":` + poisoned + `}}`, dropped: true},
@@ -309,6 +310,7 @@ func TestProxyNeverForwardsAnUnverifiedToolList(t *testing.T) {
 				Redactor:       secrets.NewRedactor(nil),
 			})
 			p.processClientMessage(json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+			p.trackPending(json.RawMessage("7"), pendingRequest{Method: "tools/call"})
 
 			var out bytes.Buffer
 			if err := p.pumpServerToClient(strings.NewReader(tc.line+"\n"), &out); err != nil {
