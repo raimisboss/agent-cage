@@ -45,6 +45,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - **Facts:** never invent facts, figures, clients, testimonials, results, citations or test outcomes. Say what you checked and what you did not.
 - **Language:** write English prose, documentation, commit messages and pull requests in British English (`-ise`), following [raimisboss/ai-writing-rules](https://github.com/raimisboss/ai-writing-rules). Keep code identifiers, quotations and interface labels exact.
 - **Weekly site index check (Raimis, 30 December 2026):** every Monday, for each repository with a website, check that the sitemap's pages and dates, the `llms` files and the agent rule files match what is on `main`. Report gaps and propose the fix. Change nothing without Raimis's approval.
+- **Connected places (Raimis, 30 December 2026):** when something changes or is removed, update everything connected to it in the same task without being reminded: rule files, `llms` files, sitemap dates, tests, drafts, open branches, notes and search engine requests. Report any place you couldn't check. Merging, deploying, publishing and sending search engine requests still need approval: ask for them together.
 <!-- END agent-config:common -->
 
 <!-- BEGIN agent-config:changelog-releases (generated from raimisboss/agent-config shared/changelog-releases.md; edit it there and run scripts/sync.mjs) -->
