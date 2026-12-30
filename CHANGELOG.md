@@ -6,6 +6,7 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ### Security
 - A secret made only of digits is now redacted when a server sends it as a JSON number. Before, it passed through, and a changed tool schema could copy it into the change report on stderr, in the audit log and in the error sent to the client. The report now also redacts values from older pins. A pin that holds such a number no longer matches, so agent-cage blocks the tool list once: run `agent-cage pin reset <server>`, which also removes the number from the pin file.
+- A response whose `id` holds a secret is now blocked, so a tool list can't skip verification that way.
 - An error response now has a null `id` when the message's `id` is an object or array, so it can't carry a secret back to the client.
 - A line with extra text after its JSON value no longer becomes valid JSON when it is redacted.
 

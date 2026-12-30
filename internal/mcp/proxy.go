@@ -381,6 +381,13 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 
 	var env rpcEnvelope
 	if jsonErr := json.Unmarshal(raw, &env); jsonErr == nil && len(env.ID) > 0 && env.Method == "" {
+		// A redacted ID matches no request, so a tools/list response would skip verification.
+		if bytes.Contains(env.ID, []byte("[REDACTED:agent-cage:")) {
+			p.setServerBlocked(true)
+			p.logf("[agent-cage] BLOCKED response with a secret in its ID from %s\n", p.cfg.ServerName)
+			p.logAudit("server_message", "blocked", "secret in response ID", nil)
+			return buildErrorResponse(json.RawMessage("null"), -32002, "agent-cage blocked response with a secret in its ID")
+		}
 		req, ok := p.popPending(env.ID)
 		// Also check if server returned a string/number ID type mismatch for a pending tools/list.
 		if !ok && p.hasPendingToolsListMismatch(env.ID) {

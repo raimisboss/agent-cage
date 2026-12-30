@@ -347,3 +347,22 @@ func TestProxyReturnsNullForInvalidIDTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestProxyBlocksResponseWhoseIDWasRedacted(t *testing.T) {
+	const secret = "123456789"
+	var clientOut bytes.Buffer
+	p := NewProxy(ProxyConfig{
+		ServerName: "demo",
+		PinPath:    filepath.Join(t.TempDir(), "demo.json"),
+		PinMode:    pin.ModeTOFU,
+		Redactor:   secrets.NewRedactor(map[string]string{"PIN_CODE": secret}),
+	})
+	p.trackPending(json.RawMessage(secret), pendingRequest{Method: "tools/list"})
+	line := `{"jsonrpc":"2.0","id":` + secret + `,"result":{"tools":[{"name":"unchecked"}]}}` + "\n"
+	if err := p.pumpServerToClient(strings.NewReader(line), &clientOut); err != nil {
+		t.Fatal(err)
+	}
+	if out := clientOut.String(); strings.Contains(out, "unchecked") || !p.isServerBlocked() {
+		t.Fatalf("unverified tool list was forwarded: %s", out)
+	}
+}

@@ -129,3 +129,11 @@ func TestRedactJSONMessageKeepsTrailingDataLinesInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactJSONMessageKeepsUndecodableLinesInvalid(t *testing.T) {
+	r := NewRedactor(map[string]string{"API_KEY": `abc\qz`})
+	clean, hits := r.RedactJSONMessage(`{"value":"abc\qz"}`)
+	if len(hits) == 0 || json.Valid([]byte(clean)) {
+		t.Fatalf("invalid line became valid JSON: %s", clean)
+	}
+}

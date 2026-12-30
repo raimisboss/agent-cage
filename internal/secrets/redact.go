@@ -169,7 +169,7 @@ func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 	dec.UseNumber()
 	var doc any
 	if err := dec.Decode(&doc); err != nil {
-		return r.Redact(raw)
+		return r.redactInvalid(raw)
 	}
 
 	// Re-encoding keeps only the first value, so mark anything dropped after it. Without the
@@ -180,7 +180,7 @@ func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 		case map[string]any, []any:
 			trailing = " [agent-cage: trailing data removed]"
 		default:
-			return r.Redact(raw)
+			return r.redactInvalid(raw)
 		}
 	}
 
@@ -203,6 +203,16 @@ func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 	}
 	sort.Strings(hits)
 	return strings.TrimRight(buf.String(), "\n") + trailing, hits
+}
+
+// redactInvalid redacts a line that is not valid JSON and keeps it that way: replacing a
+// secret can remove the very characters that broke it.
+func (r *Redactor) redactInvalid(raw string) (string, []string) {
+	out, hits := r.Redact(raw)
+	if len(hits) > 0 && !json.Valid([]byte(raw)) && json.Valid([]byte(out)) {
+		out += " [agent-cage: line was not valid JSON]"
+	}
+	return out, hits
 }
 
 func (r *Redactor) redactValue(v any, hitSet map[string]struct{}, changed *bool) any {
