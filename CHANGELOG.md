@@ -4,6 +4,8 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-30
+
 ### Security
 - `agent-cage wrap` now blocks server messages that could get an unchecked tool list past pinning and the prompt-injection check. Before, a malicious MCP server could word its reply so that the proxy checked a different tool list from the one the client used, or forwarded the reply without checking it. The proxy now blocks field names that differ only by a look-alike letter, messages it can't parse, messages that are both a request and a response, and tool lists in any reply except the answer to a `tools/list` request. It does not check tool definitions that a server puts in its own `sampling/createMessage` requests. A blocked server now stays blocked until its whole tool list passes, not just the first page, and a `tools/list` reply without a tools array is blocked instead of being pinned as an empty list. After a rejection, the proxy also drops the rejected request and any pages already received.
 - A secret made only of digits is now redacted when a server sends it as a JSON number. Before, it passed through, and a changed tool schema could copy it into the change report on stderr, in the audit log and in the error sent to the client. The report now also redacts values from older pins. A pin that holds such a number no longer matches, so agent-cage blocks the tool list once: run `agent-cage pin reset <server>`, which also removes the number from the pin file.
@@ -72,7 +74,8 @@ All notable user-visible changes to this project are recorded here. The format f
 ### Fixed
 - Shutdown hang, ANSI stripping, pin collisions and multi-line keychain secrets.
 
-[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/raimisboss/agent-cage/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/raimisboss/agent-cage/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/raimisboss/agent-cage/compare/v0.2.2...v0.3.0
