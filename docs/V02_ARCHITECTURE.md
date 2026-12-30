@@ -144,3 +144,4 @@ flowchart TD
 - **Linux `--no-net` + proxy:** Future versions can add a host-to-namespace Unix-socket bridge or pasta/slirp4netns relay so Linux `--unshare-net` supports kernel-enforced proxy-only egress just like macOS Seatbelt.
 - **Certificate-pinned binaries:** Binaries that hardcode TLS certificate pins and ignore `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` should use the plain-HTTP reverse-proxy base URL (`/r/<routeID>`) when supported by the client.
 - **MCP sampling tools:** The firewall checks tool definitions from `tools/list`. It does not check tools that a server puts in its own `sampling/createMessage` requests.
+- **Secret redaction:** Injected secrets shorter than six characters are not redacted. A number written in another form, such as `1.23456789e8` for `123456789`, is not recognised.

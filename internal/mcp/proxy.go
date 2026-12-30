@@ -324,7 +324,8 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 			}
 			return err
 		}
-		trimmed := strings.TrimSpace(line)
+		// Trim only the white space JSON allows, so other characters make the line invalid.
+		trimmed := strings.Trim(line, " \t\r\n")
 		if trimmed == "" {
 			continue
 		}
@@ -403,6 +404,7 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 		// A redacted ID matches no request, so a tools/list response would skip verification.
 		if bytes.Contains(env.ID, []byte("[REDACTED:agent-cage:")) {
 			p.setServerBlocked(true)
+			p.dropPendingToolsLists() // the original ID is gone, so retire every listing
 			p.logf("[agent-cage] BLOCKED response with a secret in its ID from %s\n", p.cfg.ServerName)
 			p.logAudit("server_message", "blocked", "secret in response ID", nil)
 			return buildErrorResponse(json.RawMessage("null"), -32002, "agent-cage blocked response with a secret in its ID")
@@ -748,6 +750,16 @@ func canonicalRPCID(id json.RawMessage) string {
 			return trimmed
 		}
 		return "raw:" + string(b)
+	}
+}
+
+func (p *Proxy) dropPendingToolsLists() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, req := range p.pending {
+		if req.Method == "tools/list" {
+			delete(p.pending, k)
+		}
 	}
 }
 

@@ -516,3 +516,29 @@ func TestProxyBlocksResponseWhoseIDWasRedacted(t *testing.T) {
 		t.Fatalf("unverified tool list was forwarded: %s", out)
 	}
 }
+
+func TestProxyRetiresListRequestsAfterARedactedID(t *testing.T) {
+	const secret = "123456789"
+	p := NewProxy(ProxyConfig{ServerName: "demo", PinPath: filepath.Join(t.TempDir(), "demo.json"), PinMode: pin.ModeTOFU, Redactor: secrets.NewRedactor(map[string]string{"PIN_CODE": secret})})
+	p.trackPending(json.RawMessage(secret), pendingRequest{Method: "tools/list"})
+	var out bytes.Buffer
+	lines := `{"jsonrpc":"2.0","id":` + secret + `,"result":{"tools":[]}}` + "\n" +
+		`{"jsonrpc":"2.0","id":1.23456789e8,"result":{"tools":[]}}` + "\n"
+	if err := p.pumpServerToClient(strings.NewReader(lines), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !p.isServerBlocked() {
+		t.Errorf("a second reply to a rejected request must not lift the block: %s", out.String())
+	}
+}
+
+func TestProxyDropsALineWithUnusualLeadingSpace(t *testing.T) {
+	p := NewProxy(ProxyConfig{ServerName: "demo", Redactor: secrets.NewRedactor(nil)})
+	var out bytes.Buffer
+	if err := p.pumpServerToClient(strings.NewReader("\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("expected the line to be dropped, got %q", out.String())
+	}
+}
