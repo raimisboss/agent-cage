@@ -347,8 +347,9 @@ func Save(path string, rec *ServerPin) error {
 }
 
 // Verify checks a complete tools/list response against duplicate names, poisoning rules,
-// and the stored cryptographic pin.
-func Verify(pinPath, serverName string, tools []ToolDef, mode Mode, blockPoisoning bool) (Result, error) {
+// and the stored cryptographic pin. Each scrub function is applied to tool names, descriptions
+// and schemas before they are shortened and put in the diff, so secrets can be redacted.
+func Verify(pinPath, serverName string, tools []ToolDef, mode Mode, blockPoisoning bool, scrub ...func(string) string) (Result, error) {
 	res := Result{PinPath: pinPath}
 
 	if dups := findDuplicateNames(tools); len(dups) > 0 {
@@ -400,7 +401,7 @@ func Verify(pinPath, serverName string, tools []ToolDef, mode Mode, blockPoisoni
 	}
 
 	res.Status = StatusBlockedRugPull
-	res.DiffSummary = buildDiff(existing, current)
+	res.DiffSummary = buildDiff(existing, current, scrub)
 	return res, nil
 }
 
@@ -469,7 +470,14 @@ func formatPoisonFindings(findings []PoisonFinding) string {
 	return b.String()
 }
 
-func buildDiff(oldPin, newPin *ServerPin) string {
+func buildDiff(oldPin, newPin *ServerPin, scrub []func(string) string) string {
+	// Scrub before truncating: a secret cut in half would no longer be recognised.
+	clean := func(s string) string {
+		for _, f := range scrub {
+			s = f(s)
+		}
+		return s
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "MCP tool-schema change detected for %q (possible rug pull):\n", newPin.ServerName)
 	fmt.Fprintf(&b, "  pinned hash:  %s\n", shortHash(oldPin.ToolsetHash))
@@ -493,21 +501,21 @@ func buildDiff(oldPin, newPin *ServerPin) string {
 		newT, hasNew := newPin.Tools[name]
 		switch {
 		case !hadOld && hasNew:
-			fmt.Fprintf(&b, "  + ADDED tool %q (hash %s)\n", name, shortHash(newT.Hash))
+			fmt.Fprintf(&b, "  + ADDED tool %q (hash %s)\n", clean(name), shortHash(newT.Hash))
 			if newT.Description != "" {
-				fmt.Fprintf(&b, "    + description: %q\n", truncate(newT.Description, 140))
+				fmt.Fprintf(&b, "    + description: %q\n", truncate(clean(newT.Description), 140))
 			}
 		case hadOld && !hasNew:
-			fmt.Fprintf(&b, "  - REMOVED tool %q\n", name)
+			fmt.Fprintf(&b, "  - REMOVED tool %q\n", clean(name))
 		case oldT.Hash != newT.Hash:
-			fmt.Fprintf(&b, "  ~ MODIFIED tool %q (%s -> %s)\n", name, shortHash(oldT.Hash), shortHash(newT.Hash))
+			fmt.Fprintf(&b, "  ~ MODIFIED tool %q (%s -> %s)\n", clean(name), shortHash(oldT.Hash), shortHash(newT.Hash))
 			if oldT.Description != newT.Description {
-				fmt.Fprintf(&b, "    - old description: %q\n", truncate(oldT.Description, 140))
-				fmt.Fprintf(&b, "    + new description: %q\n", truncate(newT.Description, 140))
+				fmt.Fprintf(&b, "    - old description: %q\n", truncate(clean(oldT.Description), 140))
+				fmt.Fprintf(&b, "    + new description: %q\n", truncate(clean(newT.Description), 140))
 			}
 			if oldT.InputSchema != newT.InputSchema {
-				fmt.Fprintf(&b, "    - old schema: %s\n", truncate(oldT.InputSchema, 140))
-				fmt.Fprintf(&b, "    + new schema: %s\n", truncate(newT.InputSchema, 140))
+				fmt.Fprintf(&b, "    - old schema: %s\n", truncate(clean(oldT.InputSchema), 140))
+				fmt.Fprintf(&b, "    + new schema: %s\n", truncate(clean(newT.InputSchema), 140))
 			}
 		}
 	}

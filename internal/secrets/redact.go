@@ -157,9 +157,10 @@ func (r *Redactor) Redact(input string) (string, []string) {
 	return out, hits
 }
 
-// RedactJSONMessage decodes a JSON wire message, redacts all decoded string values and
-// map keys (defeating JSON unicode/slash escape obfuscation like \u0067hp_...), and
+// RedactJSONMessage decodes a JSON wire message, redacts all decoded string values, numbers
+// and map keys (defeating JSON unicode/slash escape obfuscation like \u0067hp_...), and
 // re-marshals when any secret was found. Falls back to wire-level Redact for non-JSON.
+// A line that is not valid JSON never comes out as valid JSON.
 func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 	if r == nil || raw == "" {
 		return raw, nil
@@ -168,13 +169,25 @@ func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 	dec.UseNumber()
 	var doc any
 	if err := dec.Decode(&doc); err != nil {
-		return r.Redact(raw)
+		return r.redactInvalid(raw)
+	}
+
+	// Re-encoding keeps only the first value, so mark anything dropped after it. Without the
+	// marker a line that was not valid JSON would become valid.
+	trailing := ""
+	if !json.Valid([]byte(raw)) {
+		switch doc.(type) {
+		case map[string]any, []any:
+			trailing = " [agent-cage: trailing data removed]"
+		default:
+			return r.redactInvalid(raw)
+		}
 	}
 
 	hitSet := map[string]struct{}{}
 	changed := false
 	cleaned := r.redactValue(doc, hitSet, &changed)
-	if !changed {
+	if !changed && trailing == "" {
 		return raw, nil
 	}
 
@@ -189,7 +202,17 @@ func (r *Redactor) RedactJSONMessage(raw string) (string, []string) {
 		hits = append(hits, h)
 	}
 	sort.Strings(hits)
-	return strings.TrimRight(buf.String(), "\n"), hits
+	return strings.TrimRight(buf.String(), "\n") + trailing, hits
+}
+
+// redactInvalid redacts a line that is not valid JSON and keeps it that way: replacing a
+// secret can remove the very characters that broke it.
+func (r *Redactor) redactInvalid(raw string) (string, []string) {
+	out, hits := r.Redact(raw)
+	if len(hits) > 0 && !json.Valid([]byte(raw)) && json.Valid([]byte(out)) {
+		out += " [agent-cage: line was not valid JSON]"
+	}
+	return out, hits
 }
 
 func (r *Redactor) redactValue(v any, hitSet map[string]struct{}, changed *bool) any {
@@ -201,6 +224,17 @@ func (r *Redactor) redactValue(v any, hitSet map[string]struct{}, changed *bool)
 			for _, h := range hits {
 				hitSet[h] = struct{}{}
 			}
+		}
+		return out
+	case json.Number:
+		// A digits-only secret may be sent as a number.
+		out, hits := r.Redact(val.String())
+		if len(hits) == 0 {
+			return val
+		}
+		*changed = true
+		for _, h := range hits {
+			hitSet[h] = struct{}{}
 		}
 		return out
 	case []any:

@@ -324,7 +324,8 @@ func (p *Proxy) pumpServerToClient(childOut io.Reader, clientOut io.Writer) erro
 			}
 			return err
 		}
-		trimmed := strings.TrimSpace(line)
+		// Trim only the white space JSON allows, so other characters make the line invalid.
+		trimmed := strings.Trim(line, " \t\r\n")
 		if trimmed == "" {
 			continue
 		}
@@ -400,6 +401,14 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 		return p.blockServerMessage(env.ID, "message that is both a request and a response")
 	}
 	if env.Method == "" {
+		// A redacted ID matches no request, so a tools/list response would skip verification.
+		if bytes.Contains(env.ID, []byte("[REDACTED:agent-cage:")) {
+			p.setServerBlocked(true)
+			p.dropPendingToolsLists() // the original ID is gone, so retire every listing
+			p.logf("[agent-cage] BLOCKED response with a secret in its ID from %s\n", p.cfg.ServerName)
+			p.logAudit("server_message", "blocked", "secret in response ID", nil)
+			return buildErrorResponse(json.RawMessage("null"), -32002, "agent-cage blocked response with a secret in its ID")
+		}
 		var (
 			req pendingRequest
 			ok  bool
@@ -443,7 +452,8 @@ func (p *Proxy) processServerMessage(raw json.RawMessage) json.RawMessage {
 				}
 			} else {
 				allTools = p.consumePagedTools(listRes.Tools)
-				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning)
+				ver, vErr = pin.Verify(p.cfg.PinPath, p.cfg.ServerName, allTools, p.cfg.PinMode, p.cfg.BlockPoisoning,
+					func(s string) string { out, _ := p.cfg.Redactor.Redact(s); return out })
 			}
 
 			if vErr != nil {
@@ -743,6 +753,16 @@ func canonicalRPCID(id json.RawMessage) string {
 	}
 }
 
+func (p *Proxy) dropPendingToolsLists() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, req := range p.pending {
+		if req.Method == "tools/list" {
+			delete(p.pending, k)
+		}
+	}
+}
+
 func (p *Proxy) trackPending(id json.RawMessage, req pendingRequest) {
 	key := canonicalRPCID(id)
 	p.mu.Lock()
@@ -785,7 +805,13 @@ func (p *Proxy) writeLine(w io.Writer, line string) error {
 	return err
 }
 
+// buildErrorResponse returns a JSON-RPC error. An ID that is not a string, number or null is
+// replaced with null: copying an object or array back could carry a secret that redaction never
+// saw, such as the value of a duplicate key.
 func buildErrorResponse(id json.RawMessage, code int, message string) json.RawMessage {
+	if t := bytes.TrimSpace(id); len(t) == 0 || !strings.ContainsRune(`"-0123456789n`, rune(t[0])) {
+		id = json.RawMessage("null")
+	}
 	resp := struct {
 		JSONRPC string          `json:"jsonrpc"`
 		ID      json.RawMessage `json:"id"`

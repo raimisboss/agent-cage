@@ -429,3 +429,116 @@ func TestProxyForgetsARejectedListing(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyDoesNotLeakNumericSecretInSchemaDiff(t *testing.T) {
+	const secret = "123456789"
+	// A long schema puts the pinned value across the point where the diff is cut off.
+	pad := strings.Repeat("a", 100)
+	cases := map[string]struct{ pinned, current string }{
+		"new value": {`{"default":0}`, `{"default":` + secret + `}`},
+		// A pin written before numbers were redacted still holds the value.
+		"old pin":           {`{"default":` + secret + `}`, `{"default":0}`},
+		"old pin truncated": {`{"a":"` + pad + `","default":` + secret + `}`, `{"default":0}`},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			tmp := t.TempDir()
+			pinPath := filepath.Join(tmp, "demo.json")
+			auditPath := filepath.Join(tmp, "audit.jsonl")
+			tool := pin.ToolDef{Name: "t", InputSchema: json.RawMessage(tc.pinned)}
+			if _, err := pin.Verify(pinPath, "demo", []pin.ToolDef{tool}, pin.ModeTOFU, true); err != nil {
+				t.Fatal(err)
+			}
+			var clientOut, logBuf bytes.Buffer
+			p := NewProxy(ProxyConfig{
+				ServerName: "demo",
+				PinPath:    pinPath,
+				PinMode:    pin.ModeTOFU,
+				Redactor:   secrets.NewRedactor(map[string]string{"PIN_CODE": secret}),
+				Audit:      auditlog.New(auditPath),
+				LogWriter:  &logBuf,
+			})
+			p.trackPending(json.RawMessage("1"), pendingRequest{Method: "tools/list"})
+			line := `{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"t","inputSchema":` + tc.current + `}]}}` + "\n"
+			if err := p.pumpServerToClient(strings.NewReader(line), &clientOut); err != nil {
+				t.Fatal(err)
+			}
+			audit, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(clientOut.String(), "rug pull") {
+				t.Fatalf("expected a rug-pull block, got %s", clientOut.String())
+			}
+			for sink, out := range map[string]string{"client": clientOut.String(), "stderr": logBuf.String(), "audit": string(audit)} {
+				if strings.Contains(out, "12345") {
+					t.Errorf("secret leaked to %s: %s", sink, out)
+				}
+			}
+		})
+	}
+}
+
+func TestProxyReturnsNullForInvalidIDTypes(t *testing.T) {
+	const secret = "super-secret-value"
+	p := NewProxy(ProxyConfig{ServerName: "demo", Redactor: secrets.NewRedactor(map[string]string{"API_KEY": secret})})
+	for _, line := range []string{
+		`{"jsonrpc":"2.0","id":{"a":"` + secret + `","a":1},"result":{}}`,
+		`{"jsonrpc":"2.0","id":["x"],"x":1,"x":2}`,
+		`[{"jsonrpc":"2.0","id":{"a":"` + secret + `","a":1},"result":{}}]`,
+	} {
+		var clientOut bytes.Buffer
+		if err := p.pumpServerToClient(strings.NewReader(line+"\n"), &clientOut); err != nil {
+			t.Fatal(err)
+		}
+		out := clientOut.String()
+		if strings.Contains(out, secret) || !strings.Contains(out, `"id":null`) {
+			t.Errorf("expected a null id and no secret, got %s", out)
+		}
+	}
+}
+
+func TestProxyBlocksResponseWhoseIDWasRedacted(t *testing.T) {
+	const secret = "123456789"
+	var clientOut bytes.Buffer
+	p := NewProxy(ProxyConfig{
+		ServerName: "demo",
+		PinPath:    filepath.Join(t.TempDir(), "demo.json"),
+		PinMode:    pin.ModeTOFU,
+		Redactor:   secrets.NewRedactor(map[string]string{"PIN_CODE": secret}),
+	})
+	p.trackPending(json.RawMessage(secret), pendingRequest{Method: "tools/list"})
+	line := `{"jsonrpc":"2.0","id":` + secret + `,"result":{"tools":[{"name":"unchecked"}]}}` + "\n"
+	if err := p.pumpServerToClient(strings.NewReader(line), &clientOut); err != nil {
+		t.Fatal(err)
+	}
+	if out := clientOut.String(); strings.Contains(out, "unchecked") || !p.isServerBlocked() {
+		t.Fatalf("unverified tool list was forwarded: %s", out)
+	}
+}
+
+func TestProxyRetiresListRequestsAfterARedactedID(t *testing.T) {
+	const secret = "123456789"
+	p := NewProxy(ProxyConfig{ServerName: "demo", PinPath: filepath.Join(t.TempDir(), "demo.json"), PinMode: pin.ModeTOFU, Redactor: secrets.NewRedactor(map[string]string{"PIN_CODE": secret})})
+	p.trackPending(json.RawMessage(secret), pendingRequest{Method: "tools/list"})
+	var out bytes.Buffer
+	lines := `{"jsonrpc":"2.0","id":` + secret + `,"result":{"tools":[]}}` + "\n" +
+		`{"jsonrpc":"2.0","id":1.23456789e8,"result":{"tools":[]}}` + "\n"
+	if err := p.pumpServerToClient(strings.NewReader(lines), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !p.isServerBlocked() {
+		t.Errorf("a second reply to a rejected request must not lift the block: %s", out.String())
+	}
+}
+
+func TestProxyDropsALineWithUnusualLeadingSpace(t *testing.T) {
+	p := NewProxy(ProxyConfig{ServerName: "demo", Redactor: secrets.NewRedactor(nil)})
+	var out bytes.Buffer
+	if err := p.pumpServerToClient(strings.NewReader("\u00a0{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n"), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("expected the line to be dropped, got %q", out.String())
+	}
+}
