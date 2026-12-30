@@ -108,15 +108,19 @@ flowchart TD
 
   subgraph S2C["Sandboxed MCP Server -> Client"]
     SOut["Child stdout line"] --> Scrubber["RedactJSONMessage (raw, base64, URL, JSON escapes)"]
-    Scrubber --> KeyCheck{"Duplicate or case-colliding JSON keys?"}
+    Scrubber --> ValidCheck{"Valid JSON?"}
+    ValidCheck -->|"No"| DropLine["Drop line + audit log"]
+    ValidCheck -->|"Yes"| KeyCheck{"Duplicate or look-alike JSON keys, unreadable JSON-RPC,\nor both request and response?"}
     KeyCheck -->|"Yes"| LockKey["Lock server + JSON-RPC -32002"]
     KeyCheck -->|"No"| IdCheck{"tools/list ID type mismatch?"}
     IdCheck -->|"Yes"| LockID["Lock server + JSON-RPC -32002"]
     IdCheck -->|"No"| IsList{"Pending tools/list result?"}
-    IsList -->|"No"| PassClient["Forward clean JSON-RPC to client"]
+    IsList -->|"No"| Unasked{"Reply carries a tool list?"}
+    Unasked -->|"Yes"| LockUnasked["Lock server + JSON-RPC -32002"]
+    Unasked -->|"No"| PassClient["Forward clean JSON-RPC to client"]
     IsList -->|"Yes"| PinCheck["pin.Verify: canonical SHA-256 hash,\npoisoning heuristics & duplicate names"]
     PinCheck -->|"Poison / Rug-pull / Unpinned"| LockPin["Lock server + JSON-RPC -32002 with diff"]
-    PinCheck -->|"Verified / Pinned new"| PassList["Unlock verified toolset -> Forward to client"]
+    PinCheck -->|"Verified / Pinned new"| PassList["Forward to client; unlock after the last page"]
   end
 ```
 
@@ -139,3 +143,4 @@ flowchart TD
 
 - **Linux `--no-net` + proxy:** Future versions can add a host-to-namespace Unix-socket bridge or pasta/slirp4netns relay so Linux `--unshare-net` supports kernel-enforced proxy-only egress just like macOS Seatbelt.
 - **Certificate-pinned binaries:** Binaries that hardcode TLS certificate pins and ignore `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` should use the plain-HTTP reverse-proxy base URL (`/r/<routeID>`) when supported by the client.
+- **MCP sampling tools:** The firewall checks tool definitions from `tools/list`. It does not check tools that a server puts in its own `sampling/createMessage` requests.
