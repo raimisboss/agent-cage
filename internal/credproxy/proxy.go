@@ -470,7 +470,7 @@ func (p *Proxy) handleBlindTunnel(w http.ResponseWriter, r *http.Request, target
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
-		p.logAudit("credproxy_tunnel", "blocked", err.Error(), map[string]string{"host": targetHost})
+		p.logAudit("credproxy_tunnel", failureDecision(err), err.Error(), map[string]string{"host": targetHost})
 		http.Error(w, "agent-cage credproxy: "+err.Error(), status)
 		return
 	}
@@ -550,6 +550,7 @@ func (p *Proxy) handlePlainHTTPProxy(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
+		p.logAudit("credproxy_http", failureDecision(err), p.upstreamErrorText(err), map[string]string{"host": targetHost})
 		http.Error(w, "agent-cage credproxy: "+p.upstreamErrorText(err), status)
 		return
 	}
@@ -608,7 +609,7 @@ func (p *Proxy) handleReverseRoute(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, ErrBlockedIP) {
 			status = http.StatusForbidden
 		}
-		p.logAudit("credproxy_route", "error", p.upstreamErrorText(err), map[string]string{"host": targetHost})
+		p.logAudit("credproxy_route", failureDecision(err), p.upstreamErrorText(err), map[string]string{"host": targetHost})
 		http.Error(w, "agent-cage credproxy: "+p.upstreamErrorText(err), status)
 		return
 	}
@@ -658,7 +659,7 @@ func (p *Proxy) forwardToBoundHost(clientConn net.Conn, req *http.Request, targe
 			status = http.StatusForbidden
 		}
 		errText := p.upstreamErrorText(err)
-		p.logAudit("credproxy_request", "blocked", errText, map[string]string{"host": targetHost})
+		p.logAudit("credproxy_request", failureDecision(err), errText, map[string]string{"host": targetHost})
 		_ = writeSimpleHTTPResponse(clientConn, status, "agent-cage credproxy: "+errText)
 		return status, false
 	}
@@ -880,6 +881,15 @@ func (p *Proxy) logf(format string, args ...any) {
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
 	_, _ = fmt.Fprintf(p.cfg.LogWriter, format, args...)
+}
+
+// failureDecision returns the audit log decision for a request to an allowed host that didn't
+// go through: "blocked" if agent-cage refused the address, "error" if the connection failed.
+func failureDecision(err error) string {
+	if errors.Is(err, ErrBlockedIP) {
+		return "blocked"
+	}
+	return "error"
 }
 
 func (p *Proxy) logAudit(action, decision, detail string, meta map[string]string) {
