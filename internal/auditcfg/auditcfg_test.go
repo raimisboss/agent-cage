@@ -272,7 +272,7 @@ func TestAuditDoesNotPrintServerArguments(t *testing.T) {
 	}
 	for server, target := range map[string]string{
 		"option":     "npx <original arguments>",
-		"inline":     "npx <original arguments>",
+		"inline":     "<original command>",
 		"assignment": "<original command>",
 		"url":        "<original command>",
 	} {
@@ -283,8 +283,9 @@ func TestAuditDoesNotPrintServerArguments(t *testing.T) {
 }
 
 func TestSafeCommandLine(t *testing.T) {
-	spaced := filepath.Join(t.TempDir(), "my server")
-	if err := os.WriteFile(spaced, nil, 0o755); err != nil {
+	// A file with the same name as the command line must not make it look safe to print.
+	t.Chdir(t.TempDir())
+	if err := os.WriteFile("server --key x", nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -295,8 +296,8 @@ func TestSafeCommandLine(t *testing.T) {
 	}{
 		{"/usr/local/bin/server", nil, "server", "/usr/local/bin/server"},
 		{"npx", []string{"a"}, "npx", "npx <original arguments>"},
-		{spaced, nil, "my server", "'" + spaced + "'"},
-		{"server --key x", nil, "server", "server <original arguments>"},
+		{"server --key x", nil, "command omitted", "<original command>"},
+		{"server\t--key", []string{"a"}, "command omitted", "<original command>"},
 		{"user:pw@host", nil, "command omitted", "<original command>"},
 	} {
 		program, line := safeCommandLine(tc.command, tc.args)

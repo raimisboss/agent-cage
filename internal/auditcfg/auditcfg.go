@@ -241,21 +241,15 @@ func serverAddress(raw string) string {
 
 // safeCommandLine returns a server's program name and command line for use in a finding.
 // It never repeats arguments, because any of them can hold a secret in a form that no
-// pattern recognises. Some configs put the whole command line in the command field, so only
-// its first word is used unless the field names an existing file.
+// pattern recognises. Some configs put the whole command line in the command field, so a
+// field with white space in it is left out as well, as is an assignment such as TOKEN=value
+// or an address.
 func safeCommandLine(command string, args []string) (program, line string) {
-	hasArgs := len(args) > 0
-	if fields := strings.Fields(command); len(fields) > 1 {
-		if _, err := os.Stat(command); err != nil {
-			command, hasArgs = fields[0], true
-		}
-	}
-	// An assignment such as TOKEN=value or an address can hold a secret too.
-	if strings.ContainsAny(command, "=@") || strings.Contains(command, "://") {
+	if len(strings.Fields(command)) != 1 || strings.ContainsAny(command, "=@") || strings.Contains(command, "://") {
 		return "command omitted", "<original command>"
 	}
 	line = shellQuote(command)
-	if hasArgs {
+	if len(args) > 0 {
 		line += " <original arguments>"
 	}
 	return filepath.Base(command), line
