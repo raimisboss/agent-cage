@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -441,6 +442,87 @@ func TestFailedRequestsDoNotLeakURLOrSecrets(t *testing.T) {
 		if strings.Contains(seen.String(), leaked) {
 			t.Errorf("failure output leaked %q:\n%s", leaked, seen.String())
 		}
+	}
+}
+
+// A connection that agent-cage refuses is logged as "blocked". One that it allows but that
+// fails, for example because the network is down, is logged as "error".
+func TestAuditLogTellsFailedConnectionsFromBlockedOnes(t *testing.T) {
+	// A port that was just closed refuses connections.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	for _, tc := range []struct {
+		name          string
+		allowLoopback bool
+		want          string
+		wantStatus    int
+	}{
+		{"allowed address that can't be reached", true, "error", http.StatusBadGateway},
+		{"private address", false, "blocked", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auditPath := filepath.Join(t.TempDir(), "audit.jsonl")
+			p, err := Start(Config{
+				Bindings:      []Binding{{EnvVar: "TOKEN", SecretValue: "dummy-known-secret-value-123", AllowedHost: "bound.test"}},
+				AllowHosts:    []string{"plain.test"},
+				Audit:         auditlog.New(auditPath),
+				LogWriter:     io.Discard,
+				allowLoopback: tc.allowLoopback,
+				upstreamAddrOverride: map[string]string{
+					"bound.test": closedAddr,
+					"plain.test": closedAddr,
+				},
+			}, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer p.Shutdown()
+
+			client := newClientThroughProxy(t, p)
+			for _, req := range []struct {
+				action string
+				client *http.Client
+				url    string
+			}{
+				{"credproxy_tunnel", client, "https://plain.test/"},
+				{"credproxy_http", client, "http://plain.test/"},
+				{"credproxy_request", client, "https://bound.test/"},
+				{"credproxy_route", http.DefaultClient, p.ReverseProxyURL("bound.test") + "/"},
+			} {
+				resp, err := req.client.Get(req.url)
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode != tc.wantStatus {
+						t.Errorf("%s: status = %d, want %d", req.action, resp.StatusCode, tc.wantStatus)
+					}
+				} else if req.action != "credproxy_tunnel" { // a refused CONNECT is an error in Go's client
+					t.Errorf("%s: %v", req.action, err)
+				}
+			}
+
+			data, err := os.ReadFile(auditPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				var ev auditlog.Event
+				if err := json.Unmarshal([]byte(line), &ev); err != nil {
+					t.Fatal(err)
+				}
+				got[ev.Action] = ev.Decision
+			}
+			for _, action := range []string{"credproxy_tunnel", "credproxy_http", "credproxy_request", "credproxy_route"} {
+				if got[action] != tc.want {
+					t.Errorf("%s: decision = %q, want %q", action, got[action], tc.want)
+				}
+			}
+		})
 	}
 }
 
