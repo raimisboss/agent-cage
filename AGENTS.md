@@ -53,6 +53,8 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 
 - Every user-visible change (feature, fix, breaking change, security fix) gets an entry under `## [Unreleased]` in `CHANGELOG.md` in the same pull request. Follow Keep a Changelog and Semantic Versioning.
 - A release moves the Unreleased entries under `## [x.y.z] - YYYY-MM-DD`, updates the version in the code and README, tags `vX.Y.Z` and publishes a GitHub release whose notes are that changelog section. Tags and releases need Raimis's approval.
+- **Security fixes (Raimis, 31 December 2026):** in a public repository, keep a security fix and its details local until Raimis approves the release. Test which released versions are affected and prepare a private draft advisory. Then push, merge and tag in one sitting, and publish the advisory once the release is out.
+- **After a release (Raimis, 31 December 2026):** download the published files, check them against the checksums and run one. Include known limits in the release notes. Then ask about upgrading the Mac.
 - The README holds the public facts: what the product does, how to install it and the current version.
 - raimisboss.com reads this changelog, the releases and the README weekly and updates its product page itself. Do not edit the website, prices or sales copy from this repository.
 <!-- END agent-config:changelog-releases -->
@@ -78,6 +80,7 @@ Codex review status: **manual, through the Codex CLI** (Raimis, 21 December 2026
 - A model never reviews its own work. Claude builds and Codex reviews every pull request (Codex or Jules work gets a Claude review). On marking ready, comment `@codex review`.
 - **Review brief:** give Codex the requirement, exact commit, diff and test results, marked as claims to check. Ask it to list what it declined to judge, what it could not verify, and any gaps in the requirement as questions.
 - **Deeper review** for sensitive data, broad effects or when asked, judged by what could break: a different model in a fresh, read-only session gets the requirement, diff and test results, not your reasoning. No reviewer available: mark it pending in the pull request.
+- Report review findings to Raimis before changing anything because of them (Raimis, 31 December 2026).
 - Check each finding against the files. Fix every P0 or P1 or say on the pull request why not.
 - Never say a Codex review ran unless it did. After 2 to 3 rounds on the same change, stop and report any unresolved findings to Raimis for a decision (Raimis, 21 December 2026).
 - A standing-approval merge waits up to 30 minutes for Codex. No review, or a pending deeper review, means no merge: tell Raimis.
