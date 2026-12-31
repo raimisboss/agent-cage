@@ -4,6 +4,15 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-31
+
+### Security
+- On macOS, `agent-cage run` and `agent-cage wrap` now restart themselves without the host environment before they start the wrapped program, and keep their own copy in memory. Only one internal marker, `AGENT_CAGE_STARTUP_ENV_FD`, is left in the environment they restart with. Settings that Go reads at launch, such as `GOMAXPROCS`, therefore no longer affect agent-cage itself. Before, the wrapped program could ask macOS for the environment agent-cage was started with (`sysctl kern.procargs2`). It could read every host variable that agent-cage had removed, including the real value behind `--secret NAME=env:VAR` or `--proxy-secret NAME=env:VAR@host`. Secrets from the keychain were not exposed this way. Linux is not affected.
+- The macOS sandbox can't block that request, so one limit remains. A wrapped program can still read the command-line arguments of your other programs, and the start-up environment of those that macOS doesn't mark as restricted. Apple's own programs are restricted; programs you build or install yourself usually aren't. While an untrusted program runs in the sandbox, don't start other programs with a secret in their environment or arguments.
+- `agent-cage run` now refuses `--allow-dir` or `--allow-write` set to your home folder or a folder that contains it, as `agent-cage wrap` already did. Before, `run --allow-dir "$HOME"` made most of the home folder readable and `run --allow-write "$HOME"` made it writable. Paths that are always blocked, such as `~/.ssh`, stayed blocked. On Linux, these two flags now also get the mount check that `run --workspace` has.
+- `agent-cage audit` no longer prints the full address of a remote MCP server that uses unencrypted HTTP. It prints the scheme and host only. Before, a user name, password, path or query string in the address appeared in the report and in the `--json` output, and any of them can hold a credential.
+- `agent-cage audit` no longer prints an MCP server's arguments in the `agent-cage wrap` command it suggests. It prints `<original arguments>` instead, so copy the arguments from your own config. Before, only values that matched a known credential pattern were hidden, so an ordinary password such as `--password VALUE` appeared in the report and in the `--json` output. If the config's command field contains a space, an address or an assignment such as `TOKEN=value`, the report prints `<original command>` instead of the field. A plain program name or path is still shown.
+
 ## [0.4.1] - 2026-12-30
 
 ### Security
@@ -74,7 +83,8 @@ All notable user-visible changes to this project are recorded here. The format f
 ### Fixed
 - Shutdown hang, ANSI stripping, pin collisions and multi-line keychain secrets.
 
-[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/raimisboss/agent-cage/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/raimisboss/agent-cage/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/raimisboss/agent-cage/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/raimisboss/agent-cage/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/raimisboss/agent-cage/compare/v0.3.0...v0.3.1

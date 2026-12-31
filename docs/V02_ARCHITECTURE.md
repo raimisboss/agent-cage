@@ -8,7 +8,7 @@ Local-first, zero-surveillance secret-blind workspace wrapper (`agent-cage run`)
 
 - **Default filesystem boundary:** `--workspace` (defaults to `.`) is mounted read/write. Reads under `$HOME` outside `--workspace`, `--allow-dir`, and `--allow-write` are kernel-blocked (metadata traversal only). Sensitive paths (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, browser cookies, `Library/Keychains`, AI client configs, shell histories) and `.env*` / `.dev.vars` files are always denied unless explicitly overridden (`--allow-env-files`).
 - **Interactive TTY passthrough:** By default, `stdin`, `stdout`, and `stderr` attach directly to the host terminal so interactive TUI coding agents keep colors, raw input, and resize signals intact. Because real secrets stay outside the child process (via `--proxy-secret`), the agent never holds raw tokens to leak. For headless or CI runs, `--redact-output` pipes stdout/stderr through `secrets.Redactor`.
-- **Environment hygiene:** Host environment variables are stripped to `SafeDefaultEnvKeys` plus explicit `--pass-env`, placeholder tokens for `--proxy-secret`, and optional `--secret` injections.
+- **Environment hygiene:** Host environment variables are stripped to `SafeDefaultEnvKeys` plus explicit `--pass-env`, placeholder tokens for `--proxy-secret`, and optional `--secret` injections. On macOS, `run` and `wrap` first restart `agent-cage` with only an internal marker (`AGENT_CAGE_STARTUP_ENV_FD`) in its environment and pass the real one to the new process through a socket pair, so the kernel's record of the environment `agent-cage` started with (`sysctl kern.procargs2`) holds no host variables.
 
 ## 2. Domain-Bound Outbound Credential Proxy (`internal/credproxy`)
 
@@ -32,7 +32,7 @@ flowchart TD
   Cmd -->|"audit"| Audit["Read-only scan of Claude, Codex TOML, Cursor,\nVS Code, Antigravity, Gemini & repo ignore files"]
   Audit --> AuditOut["Redacted findings (exit 0 clean / exit 1 --fail-on-high)"]
 
-  Cmd -->|"run / wrap"| WS{"$HOME missing or not a full path, control character in a path,\nor run --workspace / wrap --allow-dir / --allow-write\nis or contains $HOME?"}
+  Cmd -->|"run / wrap"| WS{"$HOME missing or not a full path, control character in a path,\nor --workspace / --allow-dir / --allow-write\nis or contains $HOME?"}
   WS -->|"Yes"| Refuse["Fail closed (exit 2)"]
   WS -->|"No"| Prep["Resolve OS keychain secrets;\ngenerate cage_tok_ placeholder;\nstart 127.0.0.1:0 proxy + in-RAM P-256 CA"]
 
@@ -129,6 +129,7 @@ flowchart TD
 | Attack Vector | Mitigation |
 | --- | --- |
 | Prompt injection dumps `env` / `process.env` | Child holds only `cage_tok_<32hex>`, never the real secret. |
+| Child reads the parent's start-up environment on macOS (`sysctl kern.procargs2`) | `run` and `wrap` restart `agent-cage` without the host environment before the child starts. Other programs of the same user are not covered (see Known Limits). |
 | Exfiltration to `https://evil.com` | Direct egress blocked by Seatbelt (`--no-net`); proxy returns `403 Forbidden` for unlisted hosts and never substitutes secrets for unbound hosts. |
 | `CONNECT api.github.com:443` with spoofed inner `Host: evil.com` | Upstream dial is pinned strictly to the validated `CONNECT` host; mismatched inner `Host` header returns `400 Bad Request`. |
 | Cross-host `3xx` redirect credential leak | Proxy sets `CheckRedirect: http.ErrUseLastResponse`; credentials are never automatically forwarded on redirects. |
@@ -144,4 +145,5 @@ flowchart TD
 - **Linux `--no-net` + proxy:** Future versions can add a host-to-namespace Unix-socket bridge or pasta/slirp4netns relay so Linux `--unshare-net` supports kernel-enforced proxy-only egress just like macOS Seatbelt.
 - **Certificate-pinned binaries:** Binaries that hardcode TLS certificate pins and ignore `SSL_CERT_FILE` / `NODE_EXTRA_CA_CERTS` should use the plain-HTTP reverse-proxy base URL (`/r/<routeID>`) when supported by the client.
 - **MCP sampling tools:** The firewall checks tool definitions from `tools/list`. It does not check tools that a server puts in its own `sampling/createMessage` requests.
+- **Other programs' start-up data on macOS:** Seatbelt can't block `sysctl kern.procargs2`. The child can read the command-line arguments of the user's other programs, and the start-up environment of those that macOS doesn't mark as restricted (Apple's own programs are; locally built or installed ones usually aren't).
 - **Secret redaction:** Injected secrets shorter than six characters are not redacted. A number written in another form, such as `1.23456789e8` for `123456789`, is not recognised.

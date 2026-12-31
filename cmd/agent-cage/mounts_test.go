@@ -144,13 +144,13 @@ func checkSecondPaths(t *testing.T, root string) {
 			t.Fatalf("mountExposesHome = %v, %v, want true", exposed, err)
 		}
 	})
-	for _, c := range []struct {
-		flag    string
-		command func([]string) int
-	}{
-		{"--allow-dir", runWrap},
-		{"--allow-write", runWrap},
-		{"--workspace", runAgent},
+	noWorkspace := []string{"--workspace", ""}
+	for _, c := range []homeCheck{
+		{"wrap", "--allow-dir", runWrap, nil},
+		{"wrap", "--allow-write", runWrap, nil},
+		{"run", "--workspace", runAgent, nil},
+		{"run", "--allow-dir", runAgent, noWorkspace},
+		{"run", "--allow-write", runAgent, noWorkspace},
 	} {
 		for dir, refused := range map[string]bool{
 			"direct/my home":          true,
@@ -164,10 +164,11 @@ func checkSecondPaths(t *testing.T, root string) {
 			"work":                    false,
 			"work/project":            false,
 		} {
-			t.Run(c.flag+" "+dir, func(t *testing.T) {
+			t.Run(c.name+" "+c.flag+" "+dir, func(t *testing.T) {
 				var code int
 				stderr := captureStderr(t, func() {
-					code = c.command([]string{"--audit-log=", "--sandbox", "off", "--secret", "X=env:" + unset, c.flag, filepath.Join(root, dir), "--", "unused"})
+					args := append([]string{"--audit-log=", "--sandbox", "off", "--secret", "X=env:" + unset}, c.extra...)
+					code = c.command(append(args, c.flag, filepath.Join(root, dir), "--", "unused"))
 				})
 				if refused && (code != 2 || !strings.Contains(stderr, "refusing "+c.flag+" set to $HOME")) {
 					t.Fatalf("expected exit 2 and a refusal, got %d: %s", code, stderr)
