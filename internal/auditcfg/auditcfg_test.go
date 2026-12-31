@@ -1,6 +1,7 @@
 package auditcfg
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -186,6 +187,121 @@ func TestIsSensitiveProjectFile(t *testing.T) {
 	} {
 		if got := isSensitiveProjectFile(name); got != want {
 			t.Errorf("isSensitiveProjectFile(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestAuditDoesNotPrintCredentialsFromServerURL(t *testing.T) {
+	tmp := t.TempDir()
+	const password, pathKey, queryToken = "made-up-url-password-8842", "made-up-path-key-5519", "made-up-query-token-3306"
+	mcpJSON := `{"mcpServers": {"remote": {"url": "http://deploy-user:` + password + `@mcp.example.com:8080/sse/` + pathKey + `?token=` + queryToken + `"}}}`
+	if err := os.WriteFile(filepath.Join(tmp, ".mcp.json"), []byte(mcpJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rep := Run(Options{ProjectDir: tmp, RepoOnly: true})
+
+	var message string
+	for _, f := range rep.Findings {
+		if f.Category == "insecure_transport" {
+			message = f.Message
+		}
+	}
+	if !strings.Contains(message, "(http://mcp.example.com:8080)") {
+		t.Fatalf("expected the unencrypted HTTP finding to name only the scheme and host, got %q", message)
+	}
+	encoded, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{rep.FormatText(), string(encoded)} {
+		for _, secret := range []string{password, pathKey, queryToken, "deploy-user"} {
+			if strings.Contains(out, secret) {
+				t.Fatalf("audit report printed %q from the server URL:\n%s", secret, out)
+			}
+		}
+	}
+}
+
+func TestServerAddress(t *testing.T) {
+	for raw, want := range map[string]string{
+		"http://mcp.example.com/sse":           "http://mcp.example.com",
+		"HTTP://user:pass@Mcp.Example.com/x?y": "http://Mcp.Example.com",
+		"http://[2001:db8::1]:9000/a":          "http://[2001:db8::1]:9000",
+		"http://user:pa ss@bad host/":          "address omitted",
+		"http://":                              "address omitted",
+	} {
+		if got := serverAddress(raw); got != want {
+			t.Errorf("serverAddress(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+// Any argument can hold a secret, in a form that no pattern recognises.
+func TestAuditDoesNotPrintServerArguments(t *testing.T) {
+	tmp := t.TempDir()
+	mcpJSON := `{"mcpServers": {
+  "option": {"command": "npx", "args": ["--password", "made-up-1"]},
+  "address": {"command": "npx", "args": ["https://deploy:made-up-2@mcp.example.com/a?key=made-up-3"]},
+  "no-scheme": {"command": "npx", "args": ["deploy:made-up-4@db.example/app"]},
+  "split": {"command": "npx", "args": ["https://deploy:made-up", "made-up-5@db.example/app"]},
+  "inline": {"command": "npx --password made-up-6 http://u:p@h.example/made-up-7", "args": []},
+  "assignment": {"command": "TOKEN=made-up-8 npx server", "args": []},
+  "url": {"command": "http://deploy:made-up-9@h.example/x", "args": []}
+}}`
+	if err := os.WriteFile(filepath.Join(tmp, ".mcp.json"), []byte(mcpJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep := Run(Options{ProjectDir: tmp, RepoOnly: true})
+	encoded, err := json.Marshal(rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{rep.FormatText(), string(encoded)} {
+		for _, secret := range []string{"made-up", "deploy", "--password"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("audit report printed %q from a server's command line:\n%s", secret, out)
+			}
+		}
+	}
+	fixes := map[string]string{}
+	for _, f := range rep.Findings {
+		if f.Category == "unsandboxed_mcp" {
+			fixes[f.Server] = f.Fix
+		}
+	}
+	for server, target := range map[string]string{
+		"option":     "npx <original arguments>",
+		"inline":     "npx <original arguments>",
+		"assignment": "<original command>",
+		"url":        "<original command>",
+	} {
+		if want := "agent-cage wrap --name " + server + " --allow-dir . -- " + target; fixes[server] != want {
+			t.Errorf("suggestion for %s = %q, want %q", server, fixes[server], want)
+		}
+	}
+}
+
+func TestSafeCommandLine(t *testing.T) {
+	spaced := filepath.Join(t.TempDir(), "my server")
+	if err := os.WriteFile(spaced, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		command string
+		args    []string
+		program string
+		line    string
+	}{
+		{"/usr/local/bin/server", nil, "server", "/usr/local/bin/server"},
+		{"npx", []string{"a"}, "npx", "npx <original arguments>"},
+		{spaced, nil, "my server", "'" + spaced + "'"},
+		{"server --key x", nil, "server", "server <original arguments>"},
+		{"user:pw@host", nil, "command omitted", "<original command>"},
+	} {
+		program, line := safeCommandLine(tc.command, tc.args)
+		if program != tc.program || line != tc.line {
+			t.Errorf("safeCommandLine(%q, %q) = %q, %q, want %q, %q", tc.command, tc.args, program, line, tc.program, tc.line)
 		}
 	}
 }

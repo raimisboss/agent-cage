@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -227,6 +228,39 @@ func auditMCPConfigFile(path string, data []byte, redactor *secrets.Redactor, re
 	}
 }
 
+// serverAddress returns the scheme and host of a server URL, for use in a finding. The user
+// name, password, path and query string are left out, because any of them can hold a
+// credential.
+func serverAddress(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "address omitted"
+	}
+	return strings.ToLower(u.Scheme) + "://" + u.Host
+}
+
+// safeCommandLine returns a server's program name and command line for use in a finding.
+// It never repeats arguments, because any of them can hold a secret in a form that no
+// pattern recognises. Some configs put the whole command line in the command field, so only
+// its first word is used unless the field names an existing file.
+func safeCommandLine(command string, args []string) (program, line string) {
+	hasArgs := len(args) > 0
+	if fields := strings.Fields(command); len(fields) > 1 {
+		if _, err := os.Stat(command); err != nil {
+			command, hasArgs = fields[0], true
+		}
+	}
+	// An assignment such as TOKEN=value or an address can hold a secret too.
+	if strings.ContainsAny(command, "=@") || strings.Contains(command, "://") {
+		return "command omitted", "<original command>"
+	}
+	line = shellQuote(command)
+	if hasArgs {
+		line += " <original arguments>"
+	}
+	return filepath.Base(command), line
+}
+
 func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Redactor, rep *Report) {
 	// 1. Check plaintext secrets in env map.
 	envKeys := make([]string, 0, len(srv.Env))
@@ -300,7 +334,7 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 			Category: "insecure_transport",
 			Source:   configPath,
 			Server:   name,
-			Message:  fmt.Sprintf("remote MCP server uses unencrypted HTTP (%s)", srv.URL),
+			Message:  fmt.Sprintf("remote MCP server uses unencrypted HTTP (%s)", serverAddress(srv.URL)),
 			Fix:      "switch remote MCP endpoint to HTTPS",
 		})
 	}
@@ -309,19 +343,14 @@ func auditServer(configPath, name string, srv rawMCPServer, redactor *secrets.Re
 	if srv.Command != "" {
 		base := filepath.Base(srv.Command)
 		if base != "agent-cage" {
-			safeArgs := make([]string, len(srv.Args))
-			for i, a := range srv.Args {
-				redactedArg, _ := redactor.Redact(a)
-				safeArgs[i] = shellQuote(redactedArg)
-			}
-			suggested := fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s %s", shellQuote(name), shellQuote(srv.Command), strings.Join(safeArgs, " "))
+			program, line := safeCommandLine(srv.Command, srv.Args)
 			rep.Findings = append(rep.Findings, Finding{
 				Severity: SeverityHigh,
 				Category: "unsandboxed_mcp",
 				Source:   configPath,
 				Server:   name,
-				Message:  fmt.Sprintf("local STDIO MCP server (%s) runs unsandboxed with full host user permissions and unpinned tool schemas", base),
-				Fix:      strings.TrimSpace(suggested),
+				Message:  fmt.Sprintf("local STDIO MCP server (%s) runs unsandboxed with full host user permissions and unpinned tool schemas", program),
+				Fix:      fmt.Sprintf("agent-cage wrap --name %s --allow-dir . -- %s", shellQuote(name), line),
 			})
 		}
 	}

@@ -26,7 +26,7 @@ import (
 	"github.com/raimisboss/agent-cage/internal/secrets"
 )
 
-var version = "0.4.1"
+var version = "0.4.2"
 
 type stringList []string
 
@@ -37,7 +37,18 @@ func (s *stringList) Set(v string) error {
 }
 
 func main() {
+	if wrapsAProgram(os.Args[1:]) {
+		if err := hideStartupEnv(); err != nil {
+			fmt.Fprintf(os.Stderr, "[agent-cage] refusing to start: %v\n", err)
+			os.Exit(2)
+		}
+	}
 	os.Exit(run(os.Args[1:]))
+}
+
+// wrapsAProgram reports whether the command starts a program in the sandbox.
+func wrapsAProgram(args []string) bool {
+	return len(args) > 0 && (args[0] == "run" || args[0] == "wrap")
 }
 
 func run(args []string) int {
@@ -220,6 +231,18 @@ func runAgent(args []string) int {
 			return 2
 		}
 		workDir = absWS
+	}
+	for _, dir := range allowDirs {
+		if refusal := homeRefusal("--allow-dir", home, dir); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
+			return 2
+		}
+	}
+	for _, dir := range allowWriteDirs {
+		if refusal := homeRefusal("--allow-write", home, dir); refusal != "" {
+			fmt.Fprintln(os.Stderr, refusal)
+			return 2
+		}
 	}
 	targetCmd := cmdArgs[0]
 	targetArgs := cmdArgs[1:]

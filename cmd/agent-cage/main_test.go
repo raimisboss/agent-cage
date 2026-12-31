@@ -84,30 +84,33 @@ func TestCommandsRefuseHomeBeforeReadingSecrets(t *testing.T) {
 	if err := os.Symlink(tabFolder, tabLink); err != nil {
 		t.Fatal(err)
 	}
-	call := func(t *testing.T, command func([]string) int, flagName, dir string) (int, string) {
+	call := func(t *testing.T, c homeCheck, dir string) (int, string) {
 		t.Helper()
 		var code int
 		stderr := captureStderr(t, func() {
-			code = command([]string{"--audit-log=", "--sandbox", "off", "--secret", "X=env:" + unset, flagName, dir, "--", "unused"})
+			args := append([]string{"--audit-log=", "--sandbox", "off", "--secret", "X=env:" + unset}, c.extra...)
+			code = c.command(append(args, c.flag, dir, "--", "unused"))
 		})
 		return code, stderr
 	}
-	commands := []struct {
-		flag    string
-		command func([]string) int
-	}{
-		{"--allow-dir", runWrap},
-		{"--allow-write", runWrap},
-		{"--workspace", runAgent},
+	// run mounts the current folder as its workspace unless told otherwise, and that would
+	// be refused first here. An empty --workspace leaves only the flag under test.
+	noWorkspace := []string{"--workspace", ""}
+	commands := []homeCheck{
+		{"wrap", "--allow-dir", runWrap, nil},
+		{"wrap", "--allow-write", runWrap, nil},
+		{"run", "--workspace", runAgent, nil},
+		{"run", "--allow-dir", runAgent, noWorkspace},
+		{"run", "--allow-write", runAgent, noWorkspace},
 	}
 
 	for _, c := range commands {
 		for name, dir := range map[string]string{
 			"home": home, "dot": ".", "parent": parent, "symlink": link, "missing then dot-dot": home + "/missing/..",
 		} {
-			t.Run(c.flag+" "+name, func(t *testing.T) {
+			t.Run(c.name+" "+c.flag+" "+name, func(t *testing.T) {
 				t.Chdir(home)
-				code, stderr := call(t, c.command, c.flag, dir)
+				code, stderr := call(t, c, dir)
 				if code != 2 || !strings.Contains(stderr, "refusing "+c.flag+" set to $HOME") {
 					t.Fatalf("expected exit 2 and a refusal, got %d: %s", code, stderr)
 				}
@@ -116,38 +119,46 @@ func TestCommandsRefuseHomeBeforeReadingSecrets(t *testing.T) {
 		for name, dir := range map[string]string{
 			"home with a tab": home + "\t", "root with a tab": "/\t", "home with DEL": home + "\x7f", "folder with a tab": tabFolder, "link to a tab": tabLink,
 		} {
-			t.Run(c.flag+" "+name, func(t *testing.T) {
-				code, stderr := call(t, c.command, c.flag, dir)
+			t.Run(c.name+" "+c.flag+" "+name, func(t *testing.T) {
+				code, stderr := call(t, c, dir)
 				if code != 2 || !strings.Contains(stderr, "contains control character") {
 					t.Fatalf("expected exit 2 and a control character message, got %d: %s", code, stderr)
 				}
 			})
 		}
-		t.Run(c.flag+" HOME with a tab", func(t *testing.T) {
+		t.Run(c.name+" "+c.flag+" HOME with a tab", func(t *testing.T) {
 			t.Setenv("HOME", tabFolder)
-			code, stderr := call(t, c.command, c.flag, project)
+			code, stderr := call(t, c, project)
 			if code != 2 || !strings.Contains(stderr, "invalid home path") {
 				t.Fatalf("expected exit 2 and a home path message, got %d: %s", code, stderr)
 			}
 		})
 		for _, dir := range []string{project, other} {
-			t.Run(c.flag+" allows "+filepath.Base(dir), func(t *testing.T) {
-				code, stderr := call(t, c.command, c.flag, dir)
+			t.Run(c.name+" "+c.flag+" allows "+filepath.Base(dir), func(t *testing.T) {
+				code, stderr := call(t, c, dir)
 				if code != 1 || !strings.Contains(stderr, unset) {
 					t.Fatalf("expected the folder to be accepted and the secret to fail, got %d: %s", code, stderr)
 				}
 			})
 		}
 		for _, value := range []string{"", "relative/home"} {
-			t.Run(c.flag+" HOME="+value, func(t *testing.T) {
+			t.Run(c.name+" "+c.flag+" HOME="+value, func(t *testing.T) {
 				t.Setenv("HOME", value)
-				code, stderr := call(t, c.command, c.flag, project)
+				code, stderr := call(t, c, project)
 				if code != 2 || !strings.Contains(stderr, "set HOME to the full path") {
 					t.Fatalf("expected exit 2 and a HOME message, got %d: %s", code, stderr)
 				}
 			})
 		}
 	}
+}
+
+// homeCheck is one command and flag that must refuse the home folder.
+type homeCheck struct {
+	name    string
+	flag    string
+	command func([]string) int
+	extra   []string
 }
 
 func homeFixture(t *testing.T) (parent, home, project, other, link string) {
