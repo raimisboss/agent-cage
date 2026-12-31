@@ -6,7 +6,7 @@ All notable user-visible changes to this project are recorded here. The format f
 
 ### Changed
 - The local log now tells a failed connection from a refused one. If an allowed host can't be reached, for example because the network is down, the credential proxy records `error`. It records `blocked` only when `agent-cage` refuses the request. Before, most failed connections were recorded as `blocked`, and an address refused on a `*_BASE_URL` route was recorded as `error`. If you have a script that reads the log, check which of the two it looks for.
-- The README explains the Ubuntu 24.04 setting that stops the sandbox from starting, and how to change it.
+- The README explains the Ubuntu 24.04 setting that can stop the sandbox from starting, and how to change it.
 
 ### Fixed
 - Unencrypted HTTP requests to an allowed host that fail or are refused because of the address are now recorded in the local log. Before, they were missing from it.
