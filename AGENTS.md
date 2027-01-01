@@ -46,6 +46,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 - **Language:** write English prose, documentation, commit messages and pull requests in British English (`-ise`), following [raimisboss/ai-writing-rules](https://github.com/raimisboss/ai-writing-rules). Keep code identifiers, quotations and interface labels exact.
 - **Weekly site index check (Raimis, 30 December 2026):** every Monday, for each repository with a website, check that the sitemap's pages and dates, the `llms` files and the agent rule files match what is on `main`. Report gaps and propose the fix. Change nothing without Raimis's approval.
 - **Connected places (Raimis, 30 December 2026):** when something changes or is removed, update everything connected to it in the same task without being reminded: rule files, `llms` files, sitemap dates, tests, drafts, open branches, notes and search engine requests. Report any place you couldn't check. Merging, deploying, publishing and sending search engine requests still need approval: ask for them together.
+- **Rule size (Raimis, 1 January 2027):** keep `AGENTS.md` under 250 lines and check with `wc -l` before committing a rule change. Before adding a rule, tighten or replace an existing one where you can. Put anything for one technology, folder or occasional task in `.agents/rules/<topic>.md`, with a one-line pointer. When asked to audit the rules, aim for under 200 lines and propose cutting any that are repeated, vague, too specific or already enforced by checks. Raimis approves deletions.
 <!-- END agent-config:common -->
 
 <!-- BEGIN agent-config:changelog-releases (generated from raimisboss/agent-config shared/changelog-releases.md; edit it there and run scripts/sync.mjs) -->
@@ -64,8 +65,6 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 
 - **Before building or fixing software, read `.agents/rules/build-workflow.md` and follow it** (Raimis, 1 January 2027).
 - **Routine work:** for a clear, low-risk fix, make the smallest complete change, verify it and run the checks. Then stop: no research, extra agents, planning documents or unrelated improvements.
-- **Regression tests:** see the test fail without the fix before relying on it. Remove or revert the fix, watch the test fail for the expected reason, then restore the fix and watch it pass.
-- **Bugs:** find the cause before changing code. After three failed fixes, stop and rethink the approach with Raimis.
 - **Performance work:** measure first and show where the time goes. Compare old and new on the same baseline.
 - Confirm that the faster version drops no data and passes the same checks.
 - **"Evaluate" or "review"** means findings, evidence and a recommendation. Edit only if also asked to.
