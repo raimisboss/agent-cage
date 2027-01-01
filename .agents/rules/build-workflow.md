@@ -17,7 +17,7 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 
 ## 2. Agree what done means
 
-- State the result Raimis should see and how it will be checked.
+- State the result Raimis should see and how it will be checked. If the request uses words such as "10/10", "world-class" or "production-ready", turn them into conditions that can be tested, such as invalid input, timeouts, refused permissions, empty states and repeated actions. Don't add abstractions, comments or praise to look better.
 - For larger work, write a short specification in the pull request before the code: behaviour, edge cases, failure modes, what's out of scope and the files to change. Don't add a separate `SPEC.md`.
 - For a new product or feature, name the assumption most likely to sink it and test that first.
 - Ask only about choices that change the work. Say which assumptions you made.
@@ -56,7 +56,7 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 
 ## 6. Open a pull request
 
-- Record the goal, the changes, the checks with their results, and anything not tested.
+- Record the goal, the changes, the checks with their results, and anything not tested. After opening it, wait for GitHub's checks to finish before reporting their result. If they're still running, say so. Say there are none only if the repository has no checks set up.
 - Get the review the repository's `AGENTS.md` asks for, using `review-prompt.md` beside this file. Check each finding against the files and report it to Raimis before acting on it.
 
 ## 7. Release, only with approval
