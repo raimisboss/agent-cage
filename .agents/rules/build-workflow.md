@@ -24,8 +24,7 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 
 ## 3. Find the cause or choose the approach
 
-- **Fixing:** reproduce the problem and find its cause before changing code.
-- **No minimum-effort patches:** don't stop at the first change that silences an error. Trace the cause through callers, state and edge cases, then make the smallest change that fixes it fully.
+- **Fixing:** before changing code, reproduce the problem and trace its cause through callers, state and edge cases. Then make the smallest change that fixes it fully, not the first one that silences an error.
 - **Three strikes:** if three attempts haven't fixed a bug or failing test, stop. Write down what was tried, what failed and your current theories, then ask Raimis to continue in a fresh session.
 - **Building:** look for something in the repository to reuse. Choose the simplest approach that meets the goal.
 - **Option check, for larger tasks:** before coding, briefly compare two workable approaches: the simplest safe one and a stronger architectural one. Give the trade-offs in reliability, maintainability and complexity, recommend one and say why.
@@ -50,8 +49,7 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 - Never delete, skip or weaken a test to get a pass. If a test is wrong, explain why before changing it.
 - **No shallow tests:** every test must check a real return value, state change or failure path. A test that only shows something exists, or only checks its own mocks, doesn't count. Mocks may stand in for outside services.
 - Before any review, run the type check, linter, build and tests, where the project has them. Fix the cause of a failure and run them again. Report the exact commands and results.
-- Try the finished result as its user would.
-- **One real smoke test:** for an API, command-line tool, script or website, run it once for real and show the actual output, with secrets and personal data removed. Use a local or test environment. Anything that touches live data, sends messages or costs money needs approval.
+- **One real smoke test:** use the finished result once for real, as its user would, and show the actual output, with secrets and personal data removed. Use a local or test environment. Anything that touches live data, sends messages or costs money needs approval.
 - **Pre-mortem check, for larger tasks:** before review, name the part of the change most likely to fail. Add a test proving that it handles the failure cleanly. If it can't be tested automatically, say why and how you checked it.
 
 ## 6. Open a pull request
@@ -67,7 +65,5 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 ## 8. Finish
 
 - **Finish the job:** don't leave wiring, error handling or edge cases inside the agreed scope for Raimis to do or for later. Hand him only approvals and steps an agent can't or mustn't do, such as entering passwords, and say exactly what they are.
-- Update everything connected to the change: documentation, rules, tests and notes.
 - **Claim only what the evidence shows:** never call your own work "production-ready" or "10/10", or say "everything works" or "all edge cases handled". Say what was tested and what wasn't.
-- Report the result first, then anything failed, skipped or still open, and the decision Raimis needs to make.
 - **Next weakest link, for larger tasks:** end the report with the single most fragile part of the work and the exact test or refactor that would make it noticeably stronger. Raimis decides whether to do it. Anything needed to meet the agreed scope belongs in this task instead.
