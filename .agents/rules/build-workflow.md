@@ -49,6 +49,7 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 - **No shallow tests:** every test must check a real return value, state change or failure path. A test that only shows something exists, or only checks its own mocks, doesn't count. Mocks may stand in for outside services.
 - Before any review, run the type check, linter, build and tests, where the project has them. Fix the cause of a failure and run them again. Report the exact commands and results.
 - Try the finished result as its user would.
+- **Pre-mortem check, for larger tasks:** before review, name the part of the change most likely to fail. Add a test proving that it handles the failure cleanly. If it can't be tested automatically, say why and how you checked it.
 
 ## 6. Open a pull request
 
