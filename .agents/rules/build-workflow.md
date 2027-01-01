@@ -7,7 +7,7 @@ description: Read before building, changing or fixing any software, script, webs
 
 Read this before building or fixing software (Raimis, 1 January 2027). It gives the order of work. The repository's `AGENTS.md` holds the detailed rules and its own commands, and wins where it is stricter.
 
-For a clear, low-risk fix, keep each step to a line or skip it if it doesn't apply. Never skip steps 1, 5, 6 and 8.
+For a clear, low-risk fix, keep each step to a line or skip it if it doesn't apply. Never skip steps 1, 5, 6, 7 and 8.
 
 ## 1. Look first
 
@@ -56,14 +56,16 @@ For a clear, low-risk fix, keep each step to a line or skip it if it doesn't app
 
 - Record the goal, the changes, the checks with their results, and anything not tested. After opening it, wait for GitHub's checks to finish before reporting their result. If they're still running, say so. Say there are none only if the repository has no checks set up.
 - Get the review the repository's `AGENTS.md` asks for, using `review-prompt.md` beside this file. Check each finding against the files and report it to Raimis before acting on it.
+- **Independent check, for larger or high-risk changes:** before asking Raimis to release, have a fresh, read-only session check the change without the builder's reasoning. Use another model where possible. If it's the same model, say so: it doesn't count as a review by another model.
 
 ## 7. Release, only with approval
 
-- Ask Raimis before merging, deploying, publishing or writing to production data. Say how to undo the release.
+- Ask Raimis before merging, deploying, publishing or writing to production data. List every open review finding in that question, or say that no review ran, and say how to undo the release.
 - After a release, check the changed part live and record the result in the pull request.
 
 ## 8. Finish
 
 - **Finish the job:** don't leave wiring, error handling or edge cases inside the agreed scope for Raimis to do or for later. Hand him only approvals and steps an agent can't or mustn't do, such as entering passwords, and say exactly what they are.
 - **Claim only what the evidence shows:** never call your own work "production-ready" or "10/10", or say "everything works" or "all edge cases handled". Say what was tested and what wasn't.
-- **Next weakest link, for larger tasks:** end the report with the single most fragile part of the work and the exact test or refactor that would make it noticeably stronger. Raimis decides whether to do it. Anything needed to meet the agreed scope belongs in this task instead.
+- **Next weakest link, for larger tasks:** end the report with the single most fragile part of the work and the exact test or refactor that would make it noticeably stronger. Raimis decides whether to do it. After a release, it goes on the list below. Anything needed to meet the agreed scope belongs in this task instead.
+- **Know when to stop:** after a release, propose another fix only for a security or data problem, or a wrong result that is likely to affect visitors, users or customers. Put everything else on one list for later, in the project's handover note.

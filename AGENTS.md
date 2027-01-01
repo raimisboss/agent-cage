@@ -77,7 +77,7 @@ These apply in every repository listed in `raimisboss/agent-config`. If this fil
 
 Codex review status: **manual, through the Codex CLI** (Raimis, 21 December 2026). Automatic Codex review isn't switched on. When Raimis asks, Claude runs a review-only Codex review with the local Codex CLI (`codex exec`, writing only to a scratch folder) and records the findings on the pull request. Otherwise skip the Codex steps below and say in the pull request that no Codex review ran.
 
-- A model never reviews its own work. Claude builds and Codex reviews every pull request (Codex or Jules work gets a Claude review). On marking ready, comment `@codex review`.
+- A model never reviews its own work. Codex reviews Claude's work when Raimis asks; Codex or Jules work gets a Claude review. Larger or high-risk changes also get the independent check in step 6 of the build workflow before release, without being asked.
 - **Roles and prompt:** read `.agents/rules/review-prompt.md` before reviewing code or asking for a review (Raimis, 1 January 2027).
 - **Review brief:** give Codex the requirement, exact commit, diff and test results, marked as claims to check. Ask it to list what it declined to judge, what it could not verify, and any gaps in the requirement as questions.
 - **Deeper review** for sensitive data, broad effects or when asked, judged by what could break: a different model in a fresh, read-only session gets the requirement, diff and test results, not your reasoning. No reviewer available: mark it pending in the pull request.
