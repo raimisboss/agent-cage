@@ -1,0 +1,69 @@
+---
+trigger: model_decision
+description: Read before building, changing or fixing any software, script, website or automation, in any repository.
+---
+
+# Build and fix workflow
+
+Read this before building or fixing software (Raimis, 1 January 2027). It gives the order of work. The repository's `AGENTS.md` holds the detailed rules and its own commands, and wins where it is stricter.
+
+For a clear, low-risk fix, keep each step to a line or skip it if it doesn't apply. Never skip steps 1, 5, 6 and 8.
+
+## 1. Look first
+
+- Read the repository's `AGENTS.md` and the rule files it names for this task.
+- Update from GitHub. Check open pull requests and branches for work on the same thing.
+- Read the code, tests and notes the change touches.
+
+## 2. Agree what done means
+
+- State the result Raimis should see and how it will be checked.
+- For larger work, write a short specification in the pull request before the code: behaviour, edge cases, failure modes, what's out of scope and the files to change. Don't add a separate `SPEC.md`.
+- For a new product or feature, name the assumption most likely to sink it and test that first.
+- Ask only about choices that change the work. Say which assumptions you made.
+
+## 3. Find the cause or choose the approach
+
+- **Fixing:** reproduce the problem and find its cause before changing code.
+- **No minimum-effort patches:** don't stop at the first change that silences an error. Trace the cause through callers, state and edge cases, then make the smallest change that fixes it fully.
+- **Building:** look for something in the repository to reuse. Choose the simplest approach that meets the goal.
+- **Option check, for larger tasks:** before coding, briefly compare two workable approaches: the simplest safe one and a stronger architectural one. Give the trade-offs in reliability, maintainability and complexity, recommend one and say why.
+- Search for everything that depends on what you will change or remove, and say what could break.
+
+## 4. Build on a branch
+
+- One task, one branch, one editing owner. Make the smallest complete change.
+- Keep secrets, customer data and private drafts out of the repository.
+- **Design:**
+  - Keep business logic separate from storage, network calls and screens, so it can be tested alone.
+  - Check outside input where it enters: requests, files, settings and database rows.
+  - Handle timeouts, empty results and refused permissions on purpose.
+  - Deny access by default. Use parameterised queries, and escape untrusted output.
+  - Keep secrets, personal data and raw error details out of logs and user messages.
+- **No fake success:** leave no hidden placeholders, mock data in production code or swallowed errors. Don't silence a type or linter warning without stating the reason beside it.
+
+## 5. Test
+
+- Write the test before the code where practical. For a fix, see the test fail without the fix and pass with it.
+- Never delete, skip or weaken a test to get a pass. If a test is wrong, explain why before changing it.
+- **No shallow tests:** every test must check a real return value, state change or failure path. A test that only shows something exists, or only checks its own mocks, doesn't count. Mocks may stand in for outside services.
+- Before any review, run the type check, linter, build and tests, where the project has them. Fix the cause of a failure and run them again. Report the exact commands and results.
+- Try the finished result as its user would.
+
+## 6. Open a pull request
+
+- Record the goal, the changes, the checks with their results, and anything not tested.
+- Get the review the repository's `AGENTS.md` asks for, using `review-prompt.md` beside this file. Check each finding against the files and report it to Raimis before acting on it.
+
+## 7. Release, only with approval
+
+- Ask Raimis before merging, deploying, publishing or writing to production data. Say how to undo the release.
+- After a release, check the changed part live and record the result in the pull request.
+
+## 8. Finish
+
+- **Finish the job:** don't leave wiring, error handling or edge cases inside the agreed scope for Raimis to do or for later. Hand him only approvals and steps an agent can't or mustn't do, such as entering passwords, and say exactly what they are.
+- Update everything connected to the change: documentation, rules, tests and notes.
+- **Claim only what the evidence shows:** never call your own work "production-ready" or "10/10", or say "everything works" or "all edge cases handled". Say what was tested and what wasn't.
+- Report the result first, then anything failed, skipped or still open, and the decision Raimis needs to make.
+- **Next weakest link, for larger tasks:** end the report with the single most fragile part of the work and the exact test or refactor that would make it noticeably stronger. Raimis decides whether to do it. Anything needed to meet the agreed scope belongs in this task instead.
